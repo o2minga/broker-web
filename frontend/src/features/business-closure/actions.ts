@@ -1,0 +1,35 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { currentUser } from "@/features/portal/data";
+import { SESSION_EXPIRED_MESSAGE, hasValidSession } from "@/shared/lib/auth";
+import { ClosureRuleError, enterStandby, executeBurn, reconcileClosure } from "./store";
+import type { ActionResult } from "@/features/applications/types";
+
+const PATHS = ["/closures", "/securities", "/listings", "/orders", "/trade-payments", "/rights-transfers", "/ledger-issues"];
+
+async function run(mutate: (nowIso: string) => void): Promise<ActionResult> {
+  if (!(await hasValidSession())) return { ok: false, message: SESSION_EXPIRED_MESSAGE };
+  try {
+    mutate(new Date().toISOString());
+  } catch (error) {
+    if (error instanceof ClosureRuleError) return { ok: false, message: error.message };
+    // 종목 상태 변경 등 다른 저장소의 규칙 위반도 같은 방식으로 알려 준다.
+    if (error instanceof Error && "code" in error) return { ok: false, message: error.message };
+    throw error;
+  }
+  for (const path of PATHS) revalidatePath(path);
+  return { ok: true };
+}
+
+export async function enterStandbyAction(listingCode: string): Promise<ActionResult> {
+  return run((now) => enterStandby(listingCode, currentUser.name, now));
+}
+
+export async function executeBurnAction(listingCode: string): Promise<ActionResult> {
+  return run((now) => executeBurn(listingCode, currentUser.name, now));
+}
+
+export async function reconcileClosureAction(listingCode: string): Promise<ActionResult> {
+  return run((now) => reconcileClosure(listingCode, currentUser.name, now));
+}
