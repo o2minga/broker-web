@@ -4,12 +4,20 @@ import { useEffect, useState, useTransition, type ReactNode } from "react";
 import type { HistoryEntry } from "@/features/applications/types";
 import { formatKstDateTime } from "@/shared/lib/datetime";
 import { CheckIcon } from "@/shared/ui/icons";
-import { confirmIssuanceAction, executeIssuanceAction, finalizeIssuanceAction } from "../actions";
+import { OwnerApprovalPanel } from "@/features/owner-approval/components/OwnerApprovalPanel";
+import type { OwnerApprovalView } from "@/features/owner-approval/types";
+import {
+  confirmIssuanceAction,
+  finalizeIssuanceAction,
+  lockIssuanceManifestAction,
+  registerOwnerApprovalAction,
+} from "../actions";
 import type { ActionResult, IssueStatus, LedgerEntry, NextStep } from "../types";
 import { IssueStatusText } from "./IssueStatusText";
 
-type TabKey = "info" | "ledger" | "log" | "recon";
-type Mode = NextStep;
+type TabKey = "info" | "approval" | "ledger" | "log" | "recon";
+/** 대화상자로 확인받는 단계. Owner 승인은 전용 탭에서 거래 해시를 입력하므로 제외한다. */
+type Mode = Exclude<NextStep, "approval">;
 type Tone = "ok" | "wait" | "fail";
 
 export interface IssueView {
@@ -17,6 +25,7 @@ export interface IssueView {
   title: string;
   status: IssueStatus;
   next: NextStep | null;
+  approval: OwnerApprovalView;
   basic: Array<[string, string]>;
   /** copy가 있으면 복사 버튼을 붙인다. 화면에는 줄인 값을, 복사에는 전체 값을 쓴다. */
   chain: Array<{ label: string; value: string; copy?: string }>;
@@ -32,17 +41,18 @@ const buttonBase =
   "flex h-10 items-center gap-2 rounded-lg px-4 text-small font-medium transition disabled:cursor-not-allowed disabled:opacity-40";
 
 const NEXT_LABEL: Record<NextStep, string> = {
-  execute: "발행 실행",
+  manifest: "발행 명세 확정",
+  approval: "Owner 승인 등록",
   finalize: "발행 증빙 확인",
   confirm: "발행 확정",
 };
 
 const dialogCopy: Record<Mode, { title: string; body: string; confirm: string; success: string }> = {
-  execute: {
-    title: "온체인 발행을 실행할까요?",
-    body: "Ethereum Sepolia의 ERC-3643 토큰을 batchMint로 발행 요청합니다. 같은 상품은 한 번만 요청할 수 있습니다. (시연용 처리)",
-    confirm: "발행 실행",
-    success: "온체인 발행을 요청했습니다. 블록 확정을 기다리는 중입니다.",
+  manifest: {
+    title: "발행 명세를 확정할까요?",
+    body: "최종 발행 수량과 수신 계좌의 적격성을 확인한 뒤, 주소별 수량 명세와 해시를 확정합니다. 이후 Owner가 이 해시를 직접 승인해야 발행할 수 있습니다.",
+    confirm: "명세 확정",
+    success: "발행 명세를 확정했습니다. Owner 승인 탭에서 승인 거래를 등록해 주세요.",
   },
   finalize: {
     title: "발행 증빙을 확인할까요?",
@@ -126,10 +136,12 @@ export function IssueDetailClient({ view }: { view: IssueView }) {
     return () => document.removeEventListener("keydown", handleKey);
   }, [mode]);
 
-  function open(next: Mode) {
+  function open(next: NextStep) {
     setError(null);
     setMessage(null);
-    setMode(next);
+    // Owner 승인은 대화상자 대신 승인 탭에서 진행한다.
+    if (next === "approval") setTab("approval");
+    else setMode(next);
   }
 
   function submit() {
@@ -137,7 +149,7 @@ export function IssueDetailClient({ view }: { view: IssueView }) {
     setError(null);
     startTransition(async () => {
       let result: ActionResult;
-      if (mode === "execute") result = await executeIssuanceAction(view.productNo);
+      if (mode === "manifest") result = await lockIssuanceManifestAction(view.productNo);
       else if (mode === "finalize") result = await finalizeIssuanceAction(view.productNo);
       else result = await confirmIssuanceAction(view.productNo);
       if (result.ok) {
@@ -151,6 +163,7 @@ export function IssueDetailClient({ view }: { view: IssueView }) {
 
   const tabs: Array<{ key: TabKey; label: string }> = [
     { key: "info", label: "발행 정보" },
+    { key: "approval", label: "Owner 승인" },
     { key: "ledger", label: "고객계좌부" },
     { key: "log", label: "발행 로그" },
     { key: "recon", label: "대사 결과" },
@@ -270,7 +283,18 @@ export function IssueDetailClient({ view }: { view: IssueView }) {
     </section>
   );
 
-  const panels: Record<TabKey, ReactNode> = { info: infoPanel, ledger: ledgerPanel, log: logPanel, recon: reconPanel };
+  const approvalPanel = (
+    <OwnerApprovalPanel
+      view={view.approval}
+      onSubmit={(txHash) => registerOwnerApprovalAction(view.productNo, txHash)}
+      onDone={(text) => {
+        setMessage(text);
+        setTab("info");
+      }}
+    />
+  );
+
+  const panels: Record<TabKey, ReactNode> = { info: infoPanel, approval: approvalPanel, ledger: ledgerPanel, log: logPanel, recon: reconPanel };
 
   return (
     <section aria-label={`${view.title} 발행 상세`} className="rounded-2xl border border-line bg-white px-6 py-5 shadow-card">

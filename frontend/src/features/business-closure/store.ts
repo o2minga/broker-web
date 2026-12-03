@@ -7,7 +7,9 @@ import { pendingReportsOf, incompleteRoundsOf } from "@/features/distribution/st
 import { allListings, closeTrading, restrictTrading, listingByApplication } from "@/features/listing-support/store";
 import { CLOSURE_CONFIRM_REASON, CLOSURE_REASON, type Listing } from "@/features/listing-support/types";
 import { allOrders, cancelOpenOrdersForClosure, remainingUnitsOf } from "@/features/order-management/store";
-import { blockNumberOf, shorten, txHashOf } from "@/features/token-issuance/chain";
+import { buildManifest, expectedApprovalTxHash, ownerAddressOf, verifyApprovalTx } from "@/features/owner-approval/manifest";
+import type { Manifest, OwnerApproval } from "@/features/owner-approval/types";
+import { blockNumberOf, shorten, tokenAddressOf, txHashOf } from "@/features/token-issuance/chain";
 import { issuanceOf } from "@/features/token-issuance/store";
 import { applyBurn, burnedTotal } from "@/features/trade-settlement/balances";
 import { allSettlementRows, holdersOf } from "@/features/trade-settlement/store";
@@ -26,12 +28,13 @@ export class ClosureRuleError extends Error {
   }
 }
 
-export type ClosureStatus = "STANDBY" | "PROCESSING" | "MISMATCH" | "CLOSED";
+export type ClosureStatus = "STANDBY" | "WAITING_APPROVAL" | "PROCESSING" | "MISMATCH" | "CLOSED";
 export type ClosureStage = "ACTIVE" | ClosureStatus;
 
 export const CLOSURE_STAGE_LABELS: Record<ClosureStage, string> = {
   ACTIVE: "운영 중",
   STANDBY: "종료 대기",
+  WAITING_APPROVAL: "Owner 승인 대기",
   PROCESSING: "처리 중",
   MISMATCH: "불일치",
   CLOSED: "종료 확정",
@@ -58,6 +61,9 @@ export interface Closure {
   standbyBy: string;
   /** 종료 대기 진입 때 취소한 미체결 주문 */
   cancelledOrders: string[];
+  /** 확정한 소각 명세의 해시(Owner가 승인하는 대상) */
+  manifestHash?: string;
+  ownerApproval?: OwnerApproval;
   burn?: BurnRecord;
   recon?: { at: string; by: string; checks: Check[]; matched: boolean };
   closedAt?: string;
@@ -245,12 +251,92 @@ export function enterStandby(code: string, actor: string, nowIso: string) {
   state().map.set(code, closure);
 }
 
-/** 권리 소멸 실행: 확인 항목이 모두 통과해야 하고, 같은 종목은 한 번만 소멸한다. */
-export function executeBurn(code: string, actor: string, nowIso: string) {
+/** 소각 명세: 지금 권리를 가진 계좌별 좌수를 주소 오름차순으로 합산한 목록과 그 해시. */
+export function burnManifestOf(code: string): Manifest {
+  const row = mustRow(code);
+  const issuance = issuanceOf(row.listing.applicationId);
+  if (!issuance) throw new ClosureRuleError("CLS-404", "발행 기록을 찾을 수 없습니다.");
+  const burn = state().map.get(code)?.burn;
+  return buildManifest({
+    kind: "REDEMPTION",
+    tokenAddress: tokenAddressOf(issuance.productNo),
+    // 소멸을 실행한 뒤에는 보유가 0이므로, 승인받은 명세를 소멸 기록에서 복원한다.
+    entries: (burn
+      ? burn.entries
+      : holdersOf(code)
+          .filter((holder) => holder.units > BigInt(0))
+          .map((holder) => ({ accountNo: holder.accountNo, units: holder.units.toString() }))
+    ).map((entry) => ({ accountNo: entry.accountNo, units: entry.units })),
+  });
+}
+
+export function burnOwnerAddress(code: string): string {
+  const issuance = issuanceOf(mustRow(code).listing.applicationId);
+  return ownerAddressOf(issuance?.productNo ?? code);
+}
+
+/** SEC-034: 소각 명세를 확정하고 Owner 승인을 기다린다. 소멸 전 확인 항목이 모두 통과해야 한다. */
+export function lockBurnManifest(code: string, actor: string, nowIso: string) {
   const row = mustRow(code);
   const closure = mustClosure(code);
   if (closure.burn) throw new ClosureRuleError("CLS-409", "이미 권리 소멸을 실행했습니다.");
-  assertStatus(closure, ["STANDBY"], "권리를 소멸");
+  assertStatus(closure, ["STANDBY"], "소각 명세를 확정");
+  const unmet = readinessChecks(row).filter((check) => !check.ok);
+  if (unmet.length > 0) {
+    throw new ClosureRuleError("CLS-423", `권리 소멸을 보류합니다. ${unmet.map((check) => `${check.label}(${check.detail})`).join(" / ")}`);
+  }
+  const manifest = burnManifestOf(code);
+  closure.manifestHash = manifest.hash;
+  closure.status = "WAITING_APPROVAL";
+  record(closure, actor, "소각 명세 확정", `${manifest.lines.length}개 주소 · ${formatUnits(manifest.total)} · 명세 ${shorten(manifest.hash)}`, nowIso);
+}
+
+/**
+ * SEC-036: Owner가 직접 서명해 보낸 승인 거래의 해시를 등록한다.
+ * 서버는 Owner 개인키를 갖지 않는다. 거래를 확인하면 Operator 계정이 권리 소멸(batchBurn)을 실행한다.
+ */
+export function registerBurnApproval(code: string, txHash: string, actor: string, nowIso: string) {
+  const closure = mustClosure(code);
+  assertStatus(closure, ["WAITING_APPROVAL"], "Owner 승인을 등록");
+  const manifest = burnManifestOf(code);
+  if (manifest.hash !== closure.manifestHash) {
+    throw new ClosureRuleError("REDEEM-003", "확정한 소각 명세와 현재 보유 현황이 달라 승인 거래와 맞지 않습니다. 명세를 다시 확정해야 합니다.");
+  }
+  const trimmed = txHash.trim();
+  const duplicated = [...state().map.values()].some(
+    (item) => item.listingCode !== code && item.ownerApproval?.txHash.toLowerCase() === trimmed.toLowerCase(),
+  );
+  if (duplicated) throw new ClosureRuleError("REDEEM-003", "이미 다른 소각에 사용된 승인 거래입니다.");
+  const check = verifyApprovalTx(manifest, trimmed);
+  if (!check.ok) {
+    record(closure, actor, "Owner 승인 검증 실패", `${check.code} · tx ${shorten(trimmed)}`, nowIso);
+    throw new ClosureRuleError(check.code, check.message);
+  }
+  closure.ownerApproval = {
+    txHash: trimmed,
+    blockNumber: check.blockNumber,
+    ownerAddress: burnOwnerAddress(code),
+    submittedBy: actor,
+    submittedAt: nowIso,
+    verifiedAt: nowIso,
+  };
+  record(closure, actor, "Owner 승인 등록", `승인 tx ${shorten(trimmed)}`, nowIso);
+  record(closure, "시스템", "Owner 승인 확인", `블록 #${check.blockNumber.toLocaleString("ko-KR")} · 발신자·대상·명세 해시 일치`, nowIso);
+  executeBurn(code, actor, nowIso);
+}
+
+/** 개발 환경 시연용: 이 소각 명세를 승인한 것으로 통과되는 거래 해시 */
+export function demoBurnApprovalTxHash(code: string): string {
+  return expectedApprovalTxHash(burnManifestOf(code));
+}
+
+/** 권리 소멸 실행(Operator): Owner 승인이 확인된 뒤에만 실행하고, 같은 종목은 한 번만 소멸한다. */
+function executeBurn(code: string, actor: string, nowIso: string) {
+  const row = mustRow(code);
+  const closure = mustClosure(code);
+  if (closure.burn) throw new ClosureRuleError("CLS-409", "이미 권리 소멸을 실행했습니다.");
+  assertStatus(closure, ["WAITING_APPROVAL"], "권리를 소멸");
+  if (!closure.ownerApproval) throw new ClosureRuleError("REDEEM-003", "Owner 승인이 확인되지 않아 권리를 소멸할 수 없습니다.");
   const unmet = readinessChecks(row).filter((check) => !check.ok);
   if (unmet.length > 0) {
     throw new ClosureRuleError("CLS-423", `권리 소멸을 보류합니다. ${unmet.map((check) => `${check.label}(${check.detail})`).join(" / ")}`);
@@ -273,7 +359,7 @@ export function executeBurn(code: string, actor: string, nowIso: string) {
     entries,
   };
   closure.status = "PROCESSING";
-  record(closure, actor, "권리 소멸 실행", `batchBurn ${formatUnits(total.toString())} · ${entries.length}개 계좌 · tx ${shorten(txHash)}`, nowIso);
+  record(closure, "시스템", "권리 소멸 실행", `batchBurn ${formatUnits(total.toString())} · ${entries.length}개 계좌 · tx ${shorten(txHash)}`, nowIso);
 }
 
 /** 소멸 대사: 온체인 총발행량 0, 계좌부 잔고 0, 소멸 기록 일치를 모두 확인해야 종료를 확정한다. 틀리면 불일치로 남는다. */

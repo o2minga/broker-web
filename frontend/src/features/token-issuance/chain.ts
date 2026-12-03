@@ -18,6 +18,11 @@ function hex(text: string, length: number): string {
   return out.slice(0, length);
 }
 
+/** 같은 입력에는 항상 같은 시연용 16진수 문자열(해시 대용). 실제 연동 때 keccak256 결과로 바꾼다. */
+export function mockHash(text: string, length: number): string {
+  return `0x${hex(text, length)}`;
+}
+
 export function tokenAddressOf(productNo: string): string {
   return `0x${hex(`token:${productNo}`, 40)}`;
 }

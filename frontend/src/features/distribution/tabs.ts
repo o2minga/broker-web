@@ -28,6 +28,7 @@ export const TABS_SETTLEMENT: TabDef[] = TABS_PAYOUT;
 export const TABS_CLOSURE: TabDef[] = [
   { key: "active", label: "운영 중", statuses: ["ACTIVE"] },
   { key: "standby", label: "종료 대기", statuses: ["STANDBY"] },
+  { key: "approval", label: "Owner 승인 대기", statuses: ["WAITING_APPROVAL"] },
   { key: "processing", label: "처리 중", statuses: ["PROCESSING"] },
   { key: "mismatch", label: "불일치", statuses: ["MISMATCH"] },
   { key: "closed", label: "종료 확정", statuses: ["CLOSED"] },

@@ -11,14 +11,26 @@ import { formatUnits } from "@/shared/lib/money";
 import { ActionBar, type ActionItem } from "@/shared/ui/ActionBar";
 import { PageHeader } from "@/shared/ui/PageHeader";
 import { StatusText, type StatusTone } from "@/shared/ui/StatusText";
-import { enterStandbyAction, executeBurnAction, reconcileClosureAction } from "../actions";
-import { CLOSURE_STAGE_LABELS, countClosures, getClosureRow, readinessChecks, searchClosures, type ClosureRow, type ClosureStage } from "../store";
+import { enterStandbyAction, lockBurnManifestAction, reconcileClosureAction } from "../actions";
+import { ClosureApproval } from "./ClosureApproval";
+import {
+  CLOSURE_STAGE_LABELS,
+  burnManifestOf,
+  burnOwnerAddress,
+  countClosures,
+  demoBurnApprovalTxHash,
+  getClosureRow, readinessChecks,
+  searchClosures,
+  type ClosureRow,
+  type ClosureStage,
+} from "../store";
 
 type RawSearchParams = Record<string, string | string[] | undefined>;
 
 const TONE: Record<ClosureStage, StatusTone> = {
   ACTIVE: "done",
   STANDBY: "caution",
+  WAITING_APPROVAL: "caution",
   PROCESSING: "progress",
   MISMATCH: "fail",
   CLOSED: "done",
@@ -74,8 +86,8 @@ function ClosureTable({ items, totalCount, query, selectedId }: { items: Closure
 }
 
 function stepsOf(stage: ClosureStage): Step[] {
-  const labels = ["종료 대기", "권리 소멸", "소멸 대사", "종료 확정"];
-  const current = { ACTIVE: 0, STANDBY: 1, PROCESSING: 2, MISMATCH: 2, CLOSED: 4 }[stage];
+  const labels = ["종료 대기", "Owner 승인", "권리 소멸", "소멸 대사", "종료 확정"];
+  const current = { ACTIVE: 0, STANDBY: 1, WAITING_APPROVAL: 1, PROCESSING: 3, MISMATCH: 3, CLOSED: 5 }[stage];
   return labels.map((label, index): Step => {
     if (index < current) return { label, state: "done" };
     if (index === current) return { label, state: stage === "MISMATCH" ? "hold" : "current" };
@@ -107,18 +119,19 @@ function actionsOf(row: ClosureRow): ActionItem[] {
     return [
       {
         key: "burn",
-        label: "권리 소멸 실행",
+        label: "소각 명세 확정",
         enabled: unmet.length === 0,
         hint: unmet.map((check) => `${check.label}: ${check.detail}`).join(" / "),
         dialog: {
-          title: "권리를 소멸할까요?",
-          body: "온체인 토큰과 고객계좌부의 유효 권리를 모두 소멸합니다. 같은 종목은 한 번만 소멸할 수 있고, 되돌릴 수 없습니다.",
-          confirm: "권리 소멸",
+          title: "소각 명세를 확정할까요?",
+          body: "소멸 전 확인을 마친 뒤 계좌별 소각 명세와 해시를 확정합니다. 이후 Owner가 이 해시를 직접 승인해야 권리가 소멸됩니다.",
+          confirm: "명세 확정",
         },
-        run: executeBurnAction.bind(null, code),
+        run: lockBurnManifestAction.bind(null, code),
       },
     ];
   }
+  // Owner 승인 대기 중에는 아래 'Owner 승인' 영역에서 승인 거래를 등록한다.
   if (row.stage === "PROCESSING" || row.stage === "MISMATCH") {
     return [
       {
@@ -140,6 +153,9 @@ function ClosureDetail({ row }: { row: ClosureRow }) {
   const { listing, application, closure } = row;
   const burn = closure?.burn;
   const checks = readinessChecks(row);
+  const approvalState = closure?.ownerApproval ? "VERIFIED" : row.stage === "WAITING_APPROVAL" ? "WAITING" : "NOT_READY";
+  // 확정 전에는 지금 보유 현황으로 미리 보여 주고, 확정 뒤에는 승인 대상 명세를 보여 준다.
+  const manifest = row.stage === "ACTIVE" || row.stage === "CLOSED" ? null : burnManifestOf(listing.code);
 
   return (
     <section aria-label="사업 종료 상세" className="rounded-2xl border border-line bg-white px-6 py-5 shadow-card">
@@ -224,6 +240,25 @@ function ClosureDetail({ row }: { row: ClosureRow }) {
           </div>
         </section>
       </div>
+      {manifest && approvalState !== "NOT_READY" && (
+        <div className="mt-4">
+          <ClosureApproval
+            listingCode={listing.code}
+            view={{
+              kind: "REDEMPTION",
+              tokenAddress: manifest.tokenAddress,
+              ownerAddress: burnOwnerAddress(listing.code),
+              total: manifest.total,
+              hash: manifest.hash,
+              lines: manifest.lines,
+              state: approvalState,
+              approval: closure?.ownerApproval,
+              // 시연용 값은 개발 환경에서만 내려보낸다.
+              demoTxHash: approvalState === "WAITING" && process.env.NODE_ENV !== "production" ? demoBurnApprovalTxHash(listing.code) : undefined,
+            }}
+          />
+        </div>
+      )}
     </section>
   );
 }

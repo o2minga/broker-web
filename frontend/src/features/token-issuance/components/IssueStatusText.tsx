@@ -3,6 +3,7 @@ import { ISSUE_STATUS_LABELS, type IssueStatus } from "../types";
 
 const tones: Record<IssueStatus, StatusTone> = {
   READY: "neutral",
+  WAITING_APPROVAL: "caution",
   ISSUING: "progress",
   ISSUED: "done",
   CONFIRMED: "done",

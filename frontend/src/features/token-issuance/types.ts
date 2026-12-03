@@ -1,10 +1,12 @@
 import type { HistoryEntry } from "@/features/applications/types";
+import type { OwnerApproval } from "@/features/owner-approval/types";
 
-export const ISSUE_STATUSES = ["READY", "ISSUING", "ISSUED", "CONFIRMED"] as const;
+export const ISSUE_STATUSES = ["READY", "WAITING_APPROVAL", "ISSUING", "ISSUED", "CONFIRMED"] as const;
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 export const ISSUE_STATUS_LABELS: Record<IssueStatus, string> = {
   READY: "발행 준비",
+  WAITING_APPROVAL: "Owner 승인 대기",
   ISSUING: "발행 진행 중",
   ISSUED: "발행 완료",
   CONFIRMED: "발행 확정",
@@ -19,7 +21,7 @@ export const TOKEN_STANDARD = "ERC-3643";
 export const MINT_METHOD = "batchMint";
 
 /** 지금 눌러야 할 다음 단계 */
-export type NextStep = "execute" | "finalize" | "confirm";
+export type NextStep = "manifest" | "approval" | "finalize" | "confirm";
 
 export interface TokenIssuance {
   applicationId: string;
@@ -33,6 +35,9 @@ export interface TokenIssuance {
   /** 고객계좌부에 최초 기재할 권리자 수 */
   holders: number;
   readyAt: string;
+  /** 확정한 발행 명세의 해시(Owner가 승인하는 대상) */
+  manifestHash?: string;
+  ownerApproval?: OwnerApproval;
   operationId?: string;
   txHash?: string;
   blockNumber?: number;

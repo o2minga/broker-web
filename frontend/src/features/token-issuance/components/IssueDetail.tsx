@@ -1,7 +1,7 @@
 import { confirmationOf } from "@/features/offering-terms/store";
 import { formatUnits } from "@/shared/lib/money";
 import { dotDateTime, ledgerTotal, shorten, tokenAddressOf } from "../chain";
-import { ledgerOf, nextStepOf, reconcile, type IssueRow } from "../store";
+import { demoApprovalTxHash, ledgerOf, manifestOf, nextStepOf, ownerAddressOfIssue, reconcile, type IssueRow } from "../store";
 import { MINT_METHOD, NETWORK, TOKEN_STANDARD } from "../types";
 import { IssueDetailClient, type IssueView } from "./IssueDetailClient";
 
@@ -12,6 +12,8 @@ function buildView({ issuance, application }: IssueRow): IssueView {
   const ledger = ledgerOf(issuance);
   const recon = reconcile(issuance);
   const issued = status === "ISSUED" || status === "CONFIRMED";
+  const manifest = manifestOf(issuance);
+  const approvalState = issuance.ownerApproval ? "VERIFIED" : status === "WAITING_APPROVAL" ? "WAITING" : "NOT_READY";
   const termsVersion = confirmationOf(application.id)?.refs.termsVersion;
 
   const onchainLabel = issued ? formatUnits(recon.onchain) : dash;
@@ -24,6 +26,18 @@ function buildView({ issuance, application }: IssueRow): IssueView {
     title: application.project.title,
     status,
     next: nextStepOf(issuance),
+    approval: {
+      kind: "ISSUANCE",
+      tokenAddress: manifest.tokenAddress,
+      ownerAddress: ownerAddressOfIssue(issuance.productNo),
+      total: manifest.total,
+      hash: manifest.hash,
+      lines: manifest.lines,
+      state: approvalState,
+      approval: issuance.ownerApproval,
+      // 시연용 값은 개발 환경에서만 내려보낸다.
+      demoTxHash: approvalState === "WAITING" && process.env.NODE_ENV !== "production" ? demoApprovalTxHash(issuance.productNo) : undefined,
+    },
     basic: [
       ["상품번호", issuance.productNo],
       ["상품명", application.project.title],
@@ -58,17 +72,22 @@ function buildView({ issuance, application }: IssueRow): IssueView {
       { label: "① 고객계좌부 성립", value: `완료 (${issuance.holders.toLocaleString("ko-KR")}명)`, tone: "done" },
       { label: "② 투자자 검증 (KYC/Claim)", value: "완료 (isVerified = true)", tone: "done" },
       {
-        label: "③ 온체인 발행 실행",
+        label: "③ 발행 명세 확정 · Owner 승인",
+        value: issuance.ownerApproval ? "승인 확인 완료" : status === "WAITING_APPROVAL" ? "Owner 승인 대기" : "대기",
+        tone: issuance.ownerApproval ? "done" : status === "WAITING_APPROVAL" ? "doing" : "todo",
+      },
+      {
+        label: "④ 온체인 발행 실행",
         value: issued ? `완료 (${MINT_METHOD})` : status === "ISSUING" ? "진행 중" : "대기",
         tone: issued ? "done" : status === "ISSUING" ? "doing" : "todo",
       },
       {
-        label: "④ 발행 대사 (온체인 ↔ 고객계좌부)",
+        label: "⑤ 발행 대사 (온체인 ↔ 고객계좌부)",
         value: issued ? (recon.matched ? "완료 (일치)" : "불일치") : "대기",
         tone: issued ? "done" : "todo",
       },
       {
-        label: "⑤ 발행 확정",
+        label: "⑥ 발행 확정",
         value: status === "CONFIRMED" ? "완료" : status === "ISSUED" ? "가능" : "불가",
         tone: status === "CONFIRMED" ? "done" : status === "ISSUED" ? "doing" : "todo",
       },

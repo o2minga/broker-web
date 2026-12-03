@@ -3,7 +3,13 @@
 import { revalidatePath } from "next/cache";
 import { currentUser } from "@/features/portal/data";
 import { SESSION_EXPIRED_MESSAGE, hasValidSession } from "@/shared/lib/auth";
-import { IssuanceRuleError, confirmIssuance, executeIssuance, finalizeIssuance } from "./store";
+import {
+  IssuanceRuleError,
+  confirmIssuance,
+  finalizeIssuance,
+  lockIssuanceManifest,
+  registerIssuanceApproval,
+} from "./store";
 import type { ActionResult } from "./types";
 
 async function run(mutate: (nowIso: string) => void): Promise<ActionResult> {
@@ -18,8 +24,12 @@ async function run(mutate: (nowIso: string) => void): Promise<ActionResult> {
   return { ok: true };
 }
 
-export async function executeIssuanceAction(productNo: string): Promise<ActionResult> {
-  return run((now) => executeIssuance(productNo, currentUser.name, now));
+export async function lockIssuanceManifestAction(productNo: string): Promise<ActionResult> {
+  return run((now) => lockIssuanceManifest(productNo, currentUser.name, now));
+}
+
+export async function registerOwnerApprovalAction(productNo: string, txHash: string): Promise<ActionResult> {
+  return run((now) => registerIssuanceApproval(productNo, txHash, currentUser.name, now));
 }
 
 export async function finalizeIssuanceAction(productNo: string): Promise<ActionResult> {
