@@ -5,7 +5,9 @@ const tones: Record<OrderStatus, StatusTone> = {
   RECEIVED: "progress",
   PARTIAL: "caution",
   FILLED: "done",
+  CANCEL_PENDING: "caution",
   CANCELLED: "neutral",
+  REJECTED: "fail",
 };
 
 /** 체결 상태 */

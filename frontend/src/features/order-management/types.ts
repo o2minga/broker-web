@@ -9,14 +9,16 @@ export function isSide(value: unknown): value is Side {
 }
 
 /** 주문 상태는 체결·취소 수량에서 계산한다. */
-export const ORDER_STATUSES = ["RECEIVED", "PARTIAL", "FILLED", "CANCELLED"] as const;
+export const ORDER_STATUSES = ["RECEIVED", "PARTIAL", "FILLED", "CANCEL_PENDING", "CANCELLED", "REJECTED"] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
 export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
   RECEIVED: "주문 접수",
   PARTIAL: "부분 체결",
   FILLED: "체결 완료",
+  CANCEL_PENDING: "취소 진행",
   CANCELLED: "취소 완료",
+  REJECTED: "주문 거절",
 };
 
 export function isOrderStatus(value: unknown): value is OrderStatus {
