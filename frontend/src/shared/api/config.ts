@@ -11,16 +11,29 @@ export function isBackendMode(): boolean {
   return backendUrl() !== null;
 }
 
-/** 증권사 웹이 호출하는 API 접두사 (명세: /api/v1/broker) */
-export const BROKER_PREFIX = "/api/v1/broker";
+/**
+ * 모든 업무 API의 공통 접두사. 서비스(Broker)는 호스트로 구분하므로 경로에 `/broker`가 없다.
+ * 예: GET /api/v1/orders, POST /api/v1/offerings/{id}/allocation-runs
+ */
+export const API_PREFIX = "/api/v1";
+
+/**
+ * 인증 API 경로(API_PREFIX 뒤). 지금 구현된 Broker JWT 인증은 `/broker/auth/*`다.
+ * v2 세션 설계(`/auth/login`, `/auth/logout`, `/auth/me`)로 바뀌면 이 값만 고친다.
+ */
+export const AUTH_PATHS = {
+  login: "/broker/auth/login",
+  logout: "/broker/auth/logout",
+} as const;
 
 /** 인증 헤더. 토큰은 쿠키에 보관하고 호출할 때 헤더로 붙인다. */
 export const AUTH_HEADER = "Authorization";
 export const AUTH_SCHEME = "Bearer";
 
 /**
- * 멱등 키 헤더 이름. 명세에는 "금융 변경은 멱등 키 적용"이라고만 있고 이름이 없어서
- * 보완제안으로 요청한 상태다. 확정되면 이 값을 고친다.
+ * 멱등 키 헤더. 명세: 업무 상태를 바꾸는 POST는 Idempotency-Key가 필요하다.
+ * 같은 주체·경로·키·본문이면 이전 결과를 돌려주고, 본문이 다르면 409(COMMON-006)다.
+ * 로그인·가입·로그아웃만 예외다.
  */
 export const IDEMPOTENCY_HEADER = "Idempotency-Key";
 

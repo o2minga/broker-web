@@ -6,6 +6,11 @@ import { AlertCircleIcon } from "@/shared/ui/icons";
 
 const FALLBACK_ERROR = "로그인 중 문제가 발생했습니다. 잠시 후 다시 시도해 주세요.";
 
+// 데모 계정 자동 입력은 개발 환경에서만 보인다. 운영 번들에는 계정 정보가 들어가지 않는다.
+const SHOW_DEMO_FILL = process.env.NODE_ENV !== "production";
+const DEMO_EMPLOYEE_ID = "admin";
+const DEMO_PASSWORD = "1234";
+
 const iconProps = {
   viewBox: "0 0 24 24",
   fill: "none",
@@ -132,6 +137,24 @@ export function LoginForm({ glass = false }: { glass?: boolean }) {
           </button>
         </span>
       </label>
+
+      {SHOW_DEMO_FILL && (
+        <button
+          type="button"
+          onClick={() => {
+            setEmployeeId(DEMO_EMPLOYEE_ID);
+            setPassword(DEMO_PASSWORD);
+            setError(null);
+          }}
+          className={`-mt-2 h-10 rounded-xl border border-dashed text-small font-bold transition ${
+            glass
+              ? "border-white/60 text-white hover:bg-white/15"
+              : "border-brand/50 text-brand hover:bg-brand-soft"
+          }`}
+        >
+          테스트 계정 자동 입력
+        </button>
+      )}
 
       {failed && (
         <p

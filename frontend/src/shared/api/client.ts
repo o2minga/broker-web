@@ -1,9 +1,9 @@
 import { cookies } from "next/headers";
 import { SESSION_COOKIE } from "@/shared/lib/session";
 import {
+  API_PREFIX,
   AUTH_HEADER,
   AUTH_SCHEME,
-  BROKER_PREFIX,
   IDEMPOTENCY_HEADER,
   REQUEST_TIMEOUT_MS,
   backendUrl,
@@ -16,20 +16,44 @@ export interface BrokerRequest {
   method?: "GET" | "POST" | "PATCH" | "DELETE";
   query?: Query;
   body?: unknown;
-  /** 금융 변경 요청의 멱등 키 */
+  /**
+   * 업무 상태를 바꾸는 POST의 멱등 키(Idempotency-Key).
+   * 재시도해도 같은 결과가 되도록 호출하는 쪽이 요청 하나당 한 번 만들어 넘긴다.
+   */
   idempotencyKey?: string;
+  /** "exempt"면 멱등 키를 요구하지 않는다. 로그인·로그아웃에서만 쓴다. */
+  idempotency?: "exempt";
   /** false면 토큰을 붙이지 않는다. 로그인 호출에서만 쓴다. */
   authenticated?: boolean;
 }
 
-interface Envelope<T> {
-  data?: T;
-  error?: { code?: string; message?: string };
-  requestId?: string;
+/** 응답 본문과 함께 상태·Location을 돌려주는 호출 결과 */
+export interface BrokerResponse<T> {
+  data: T;
+  status: number;
+  /** 202(작업 접수)일 때 결과를 조회할 주소 */
+  location?: string;
+}
+
+/** 목록 API의 공통 응답: items, page(0부터), size, totalCount */
+export interface Page<T> {
+  items: T[];
+  page: number;
+  size: number;
+  totalCount: number;
+}
+
+/** 오류 응답: application/problem+json */
+interface ProblemBody {
+  title?: string;
+  status?: number;
+  detail?: string;
+  instance?: string;
+  code?: string;
 }
 
 function buildUrl(base: string, path: string, query?: Query): string {
-  const url = new URL(`${base}${BROKER_PREFIX}${path}`);
+  const url = new URL(`${base}${API_PREFIX}${path}`);
   for (const [key, value] of Object.entries(query ?? {})) {
     if (value === undefined || value === null || value === "") continue;
     url.searchParams.set(key, String(value));
@@ -42,15 +66,31 @@ async function readToken(): Promise<string | undefined> {
   return store.get(SESSION_COOKIE)?.value;
 }
 
+async function readJson(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * 증권사 웹용 백엔드 API(`/api/v1/broker/...`)를 서버에서 호출한다.
+ * 백엔드 API(`/api/v1/...`)를 서버에서 호출하고 응답 본문과 상태·Location을 돌려준다.
  * 브라우저가 아니라 Next 서버가 대신 호출하므로 토큰이 브라우저 코드에 노출되지 않는다.
- * 성공하면 응답의 `data`를 돌려주고, 실패하면 ApiError를 던진다.
+ * 성공 본문은 봉투 없이 그대로 오고, 실패하면 problem+json을 ApiError로 바꿔 던진다.
  */
-export async function brokerFetch<T>(path: string, request: BrokerRequest = {}): Promise<T> {
+export async function brokerRequest<T>(path: string, request: BrokerRequest = {}): Promise<BrokerResponse<T>> {
   const base = backendUrl();
   if (!base) {
     throw new ApiError(503, NOT_CONFIGURED, "백엔드 주소가 설정되지 않았습니다.");
+  }
+
+  const method = request.method ?? "GET";
+  // 상태를 바꾸는 POST는 멱등 키가 필수다. 빠뜨린 것은 호출하는 쪽의 코드 오류이므로 요청 전에 막는다.
+  if (method === "POST" && request.idempotency !== "exempt" && !request.idempotencyKey) {
+    throw new Error(`POST ${path} 호출에는 idempotencyKey가 필요합니다.`);
   }
 
   const headers: Record<string, string> = { Accept: "application/json" };
@@ -58,14 +98,14 @@ export async function brokerFetch<T>(path: string, request: BrokerRequest = {}):
   if (request.idempotencyKey) headers[IDEMPOTENCY_HEADER] = request.idempotencyKey;
   if (request.authenticated !== false) {
     const token = await readToken();
-    if (!token) throw new ApiError(401, "UNAUTHENTICATED", "로그인이 필요합니다.");
+    if (!token) throw new ApiError(401, "COMMON-002", "로그인이 필요합니다.");
     headers[AUTH_HEADER] = `${AUTH_SCHEME} ${token}`;
   }
 
   let response: Response;
   try {
     response = await fetch(buildUrl(base, path, request.query), {
-      method: request.method ?? "GET",
+      method,
       headers,
       body: request.body === undefined ? undefined : JSON.stringify(request.body),
       cache: "no-store",
@@ -75,25 +115,34 @@ export async function brokerFetch<T>(path: string, request: BrokerRequest = {}):
     throw new ApiError(503, UNREACHABLE, "서버에 연결할 수 없습니다.");
   }
 
-  if (response.status === 204) return undefined as T;
-
-  let payload: Envelope<T> | null;
-  try {
-    payload = (await response.json()) as Envelope<T>;
-  } catch {
-    payload = null;
-  }
+  const payload = await readJson(response);
 
   if (!response.ok) {
+    const problem = (payload && typeof payload === "object" ? payload : {}) as ProblemBody;
     throw new ApiError(
       response.status,
-      payload?.error?.code ?? "UNKNOWN",
-      payload?.error?.message ?? "요청을 처리하지 못했습니다.",
-      payload?.requestId,
+      problem.code ?? "UNKNOWN",
+      problem.detail ?? "",
+      problem.instance,
     );
   }
-  if (!payload || payload.data === undefined) {
-    throw new ApiError(502, BAD_RESPONSE, "서버 응답 형식이 올바르지 않습니다.", payload?.requestId);
+
+  // 204(로그아웃 등)는 본문이 없다.
+  if (response.status === 204) {
+    return { data: undefined as T, status: 204 };
   }
-  return payload.data;
+  // 그 밖의 성공 응답은 JSON 본문이 있어야 한다.
+  if (payload === null || payload === undefined) {
+    throw new ApiError(502, BAD_RESPONSE, "서버 응답 형식이 올바르지 않습니다.");
+  }
+  return {
+    data: payload as T,
+    status: response.status,
+    location: response.headers.get("Location") ?? undefined,
+  };
+}
+
+/** 본문만 필요할 때 쓰는 호출. 202의 Location이 필요하면 brokerRequest를 쓴다. */
+export async function brokerFetch<T>(path: string, request: BrokerRequest = {}): Promise<T> {
+  return (await brokerRequest<T>(path, request)).data;
 }

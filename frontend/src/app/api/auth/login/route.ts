@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { loginBroker } from "@/shared/api/auth";
 import { isBackendMode } from "@/shared/api/config";
-import { ApiError } from "@/shared/api/errors";
+import { ApiError, ERROR_MESSAGES } from "@/shared/api/errors";
 import { problem } from "@/shared/lib/problem";
 import { SESSION_COOKIE, SESSION_TOKEN } from "@/shared/lib/session";
 
@@ -33,12 +33,12 @@ export async function POST(request: Request) {
   try {
     body = (await request.json()) as LoginRequest;
   } catch {
-    return problem(400, "요청 형식이 올바르지 않습니다.", INSTANCE, "AUTH-001");
+    return problem(400, "요청 형식이 올바르지 않습니다.", INSTANCE, "COMMON-001");
   }
 
   const { employeeId, password } = body;
   if (typeof employeeId !== "string" || typeof password !== "string") {
-    return problem(400, "직원 ID와 비밀번호를 입력해 주세요.", INSTANCE, "AUTH-001");
+    return problem(400, "직원 ID와 비밀번호를 입력해 주세요.", INSTANCE, "COMMON-001");
   }
 
   if (!isBackendMode()) {
@@ -54,7 +54,10 @@ export async function POST(request: Request) {
     return sessionResponse(accessToken, Number.isNaN(expires.getTime()) ? undefined : expires);
   } catch (error) {
     if (error instanceof ApiError && error.isUnavailable) {
-      return problem(503, "서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.", INSTANCE, "AUTH-003");
+      return problem(503, ERROR_MESSAGES["COMMON-009"], INSTANCE, "COMMON-009");
+    }
+    if (error instanceof ApiError && error.isRateLimited) {
+      return problem(429, ERROR_MESSAGES["AUTH-005"], INSTANCE, "AUTH-005");
     }
     // 계정 정보가 틀린 경우와 비활성 계정을 화면에서 구분해 알려 주지 않는다.
     return problem(401, "직원 ID 또는 비밀번호가 올바르지 않습니다.", INSTANCE, "AUTH-002");
