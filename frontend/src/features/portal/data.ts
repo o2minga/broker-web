@@ -73,6 +73,15 @@ export const navMenus: NavMenu[] = [
     ],
   },
   {
+    label: "토큰·체인",
+    basePaths: ["/chain-securities", "/investor-onboarding", "/chain-operations"],
+    items: [
+      { id: "API-042·043", title: "종목·컨트랙트 등록", href: "/chain-securities" },
+      { id: "API-044·048·049", title: "투자자 검증·지갑·신원", href: "/investor-onboarding" },
+      { id: "API-BC-010·011", title: "체인 작업 이력", href: "/chain-operations" },
+    ],
+  },
+  {
     label: "원장관리",
     basePaths: ["/ledger-issues"],
     items: [{ id: "SEC-031", title: "원장 실패·불일치 및 재처리 관리", href: "/ledger-issues" }],

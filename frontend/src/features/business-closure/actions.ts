@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { currentUser } from "@/features/portal/data";
 import { SESSION_EXPIRED_MESSAGE, hasValidSession } from "@/shared/lib/auth";
-import { ClosureRuleError, enterStandby, lockBurnManifest, reconcileClosure, registerBurnApproval } from "./store";
+import { ClosureRuleError, enterStandby, reconcileClosure, registerBurnApproval } from "./store";
 import type { ActionResult } from "@/features/applications/types";
 
 const PATHS = ["/closures", "/securities", "/listings", "/orders", "/trade-payments", "/rights-transfers", "/ledger-issues"];
@@ -24,10 +24,6 @@ async function run(mutate: (nowIso: string) => void): Promise<ActionResult> {
 
 export async function enterStandbyAction(listingCode: string): Promise<ActionResult> {
   return run((now) => enterStandby(listingCode, currentUser.name, now));
-}
-
-export async function lockBurnManifestAction(listingCode: string): Promise<ActionResult> {
-  return run((now) => lockBurnManifest(listingCode, currentUser.name, now));
 }
 
 export async function registerBurnApprovalAction(listingCode: string, txHash: string): Promise<ActionResult> {

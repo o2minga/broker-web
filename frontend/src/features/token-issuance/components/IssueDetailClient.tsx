@@ -3,6 +3,7 @@
 import { useEffect, useState, useTransition, type ReactNode } from "react";
 import type { HistoryEntry } from "@/features/applications/types";
 import { formatKstDateTime } from "@/shared/lib/datetime";
+import { AsyncNotice, type AsyncNoticeData } from "@/shared/ui/AsyncNotice";
 import { CheckIcon } from "@/shared/ui/icons";
 import { OwnerApprovalPanel } from "@/features/owner-approval/components/OwnerApprovalPanel";
 import type { OwnerApprovalView } from "@/features/owner-approval/types";
@@ -11,6 +12,7 @@ import {
   finalizeIssuanceAction,
   lockIssuanceManifestAction,
   registerOwnerApprovalAction,
+  simulateIssuanceFailureAction,
 } from "../actions";
 import type { ActionResult, IssueStatus, LedgerEntry, NextStep } from "../types";
 import { IssueStatusText } from "./IssueStatusText";
@@ -24,6 +26,10 @@ export interface IssueView {
   productNo: string;
   title: string;
   status: IssueStatus;
+  /** 비동기 처리(접수·실패·보류) 안내 */
+  notice?: AsyncNoticeData;
+  /** 개발 환경에서만 true: 처리 중인 발행을 실패로 만들어 보는 시연 버튼 */
+  demoFail?: boolean;
   next: NextStep | null;
   approval: OwnerApprovalView;
   basic: Array<[string, string]>;
@@ -50,7 +56,7 @@ const NEXT_LABEL: Record<NextStep, string> = {
 const dialogCopy: Record<Mode, { title: string; body: string; confirm: string; success: string }> = {
   manifest: {
     title: "발행 명세를 확정할까요?",
-    body: "최종 발행 수량과 수신 계좌의 적격성을 확인한 뒤, 주소별 수량 명세와 해시를 확정합니다. 이후 Owner가 이 해시를 직접 승인해야 발행할 수 있습니다.",
+    body: "종목·컨트랙트 등록과 수신 투자자의 신원 등록이 끝나 있어야 합니다. 최종 발행 수량과 수신 계좌의 적격성을 확인한 뒤, 주소별 수량 명세와 해시를 확정합니다. 이후 Owner가 이 해시를 직접 승인해야 발행할 수 있습니다.",
     confirm: "명세 확정",
     success: "발행 명세를 확정했습니다. Owner 승인 탭에서 승인 거래를 등록해 주세요.",
   },
@@ -317,6 +323,28 @@ export function IssueDetailClient({ view }: { view: IssueView }) {
           </button>
         </div>
       </header>
+
+      {view.notice && (
+        <div className="mt-4">
+          <AsyncNotice notice={view.notice}>
+            {view.demoFail && (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() =>
+                  startTransition(async () => {
+                    const result = await simulateIssuanceFailureAction(view.productNo);
+                    if (!result.ok) setMessage(result.message);
+                  })
+                }
+                className="mt-3 h-8 rounded-lg border border-dashed border-brand/50 px-3 text-caption font-bold text-brand hover:bg-white/60 disabled:opacity-40"
+              >
+                시연용: 체인 처리 실패로 만들기
+              </button>
+            )}
+          </AsyncNotice>
+        </div>
+      )}
 
       <div role="tablist" aria-label="발행 상세 구분" className="mt-5 flex flex-wrap gap-1 border-b border-line">
         {tabs.map((item) => {

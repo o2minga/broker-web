@@ -5,23 +5,27 @@ import type { HistoryEntry } from "@/features/applications/types";
 import { formatKstDateTime } from "@/shared/lib/datetime";
 import { formatUnits, formatWon } from "@/shared/lib/money";
 import { AutoRefresh } from "@/shared/ui/AutoRefresh";
-import { restrictTradingAction, resumeTradingAction } from "../actions";
+import { activateTradingAction, restrictTradingAction, resumeTradingAction } from "../actions";
 import { MARKET_REFRESH_MS, REFERENCE_LABELS, type MarketInfo } from "../market";
-import { REASON_MAX, type ActionResult, type ListingStatus } from "../types";
+import { REASON_MAX, TRANSFER_RESTRICTION_WRITE_ENABLED, type ActionResult, type ListingStatus } from "../types";
 import { ListingStatusText } from "./ListingStatusText";
 
 type TabKey = "basic" | "trading" | "market" | "info" | "history";
-type Mode = "restrict" | "resume";
+type Mode = "activate" | "restrict" | "resume";
 type Rows = Array<[string, string]>;
 
 export interface ListingView {
   code: string;
   name: string;
   status: ListingStatus;
+  /** 변경 버전. 처리 요청에 expectedVersion으로 보낸다. */
+  version: number;
+  /** 개발 환경에서만 채워지는 시연용 거래지원 승인 참조 */
+  demoSupportReference?: string;
   left: Rows;
   right: Rows;
   tradingRows: Rows;
-  tradeAction: { restrict: boolean; resume: boolean };
+  tradeAction: { activate: boolean; restrict: boolean; resume: boolean };
   infoRows: Rows;
   history: HistoryEntry[];
   market: MarketInfo;
@@ -32,14 +36,40 @@ const smallButton =
   "h-10 rounded-lg border border-line bg-white px-4 text-small font-bold text-foreground/85 transition hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-40";
 
 const titles: Record<Mode, string> = {
+  activate: "거래를 개시할까요?",
   restrict: "거래를 제한할까요?",
   resume: "거래 제한을 해제할까요?",
 };
 
 const confirmLabels: Record<Mode, string> = {
+  activate: "거래 개시",
   restrict: "거래 제한",
   resume: "제한 해제",
 };
+
+/** 주소별 동결·해제(API SEC-045). 실제 컨트랙트 ABI를 확인하기 전에는 쓰기를 비활성으로 둔다. */
+function TransferRestrictionNotice() {
+  return (
+    <section aria-label="주소별 동결·해제" className="mt-6 border-t border-line pt-4">
+      <h4 className="text-body font-bold">주소별 동결·해제</h4>
+      <p className="mt-1 text-small text-muted">
+        특정 계좌의 이전을 막거나 푸는 기능입니다. 실제 컨트랙트 ABI를 확인하기 전에는 사용할 수 없습니다.
+      </p>
+      <fieldset disabled={!TRANSFER_RESTRICTION_WRITE_ENABLED} className="mt-3 grid gap-2 opacity-60 sm:grid-cols-[1fr_140px_120px]">
+        <input aria-label="계좌번호" placeholder="계좌번호" className="h-10 rounded-lg border border-line bg-[#f4f7fb] px-3 text-small" />
+        <select aria-label="처리 유형" className="h-10 rounded-lg border border-line bg-[#f4f7fb] px-3 text-small">
+          <option>동결</option>
+          <option>해제</option>
+        </select>
+        <input aria-label="수량(선택)" placeholder="수량(선택)" className="h-10 rounded-lg border border-line bg-[#f4f7fb] px-3 text-small" />
+        <input aria-label="사유" placeholder="사유" className="h-10 rounded-lg border border-line bg-[#f4f7fb] px-3 text-small sm:col-span-3" />
+      </fieldset>
+      <button type="button" disabled={!TRANSFER_RESTRICTION_WRITE_ENABLED} className={`${smallButton} mt-3`}>
+        동결·해제 요청
+      </button>
+    </section>
+  );
+}
 
 function InfoRows({ rows, labelWidth = 150 }: { rows: Rows; labelWidth?: number }) {
   return (
@@ -88,11 +118,14 @@ export function ListingDetailClient({ view }: { view: ListingView }) {
     startTransition(async () => {
       let result: ActionResult;
       let success: string;
-      if (mode === "restrict") {
-        result = await restrictTradingAction(view.code, reason);
+      if (mode === "activate") {
+        result = await activateTradingAction(view.code, reason, view.version);
+        success = "거래를 개시했습니다. 이제 주문이 접수됩니다.";
+      } else if (mode === "restrict") {
+        result = await restrictTradingAction(view.code, reason, view.version);
         success = "거래를 제한했습니다. 신규 주문이 접수되지 않습니다.";
       } else {
-        result = await resumeTradingAction(view.code);
+        result = await resumeTradingAction(view.code, reason, view.version);
         success = "거래 제한을 해제했습니다.";
       }
       if (result.ok) {
@@ -137,6 +170,9 @@ export function ListingDetailClient({ view }: { view: ListingView }) {
         <InfoRows rows={view.tradingRows} />
       </div>
       <div className="mt-4 flex flex-wrap gap-2">
+        <button type="button" disabled={!view.tradeAction.activate} onClick={() => open("activate")} className={smallButton}>
+          거래 개시
+        </button>
         <button type="button" disabled={!view.tradeAction.restrict} onClick={() => open("restrict")} className={smallButton}>
           거래 제한
         </button>
@@ -144,6 +180,7 @@ export function ListingDetailClient({ view }: { view: ListingView }) {
           제한 해제
         </button>
       </div>
+      <TransferRestrictionNotice />
     </section>
   );
 
@@ -282,17 +319,29 @@ export function ListingDetailClient({ view }: { view: ListingView }) {
               {view.code} · {view.name}
             </p>
 
-            {mode === "restrict" && (
-              <label className="mt-4 flex flex-col gap-1.5 text-small font-bold">
-                제한 사유 (필수)
-                <textarea
-                  value={reason}
-                  maxLength={REASON_MAX}
-                  onChange={(event) => setReason(event.target.value)}
-                  rows={3}
-                  className="resize-none rounded-xl border border-line bg-[#f4f7fb] px-4 py-3 text-body font-normal outline-none transition focus:border-accent focus:bg-white"
-                />
-              </label>
+            <label className="mt-4 flex flex-col gap-1.5 text-small font-bold">
+              {mode === "restrict" ? "제한 사유 (필수)" : "해제 사유 (필수)"}
+              <textarea
+                value={reason}
+                maxLength={REASON_MAX}
+                onChange={(event) => setReason(event.target.value)}
+                rows={mode === "activate" ? 1 : 3}
+                className="resize-none rounded-xl border border-line bg-[#f4f7fb] px-4 py-3 text-body font-normal outline-none transition focus:border-accent focus:bg-white"
+              />
+            </label>
+            {mode === "activate" && (
+              <div className="mt-2 flex items-center gap-2 text-caption text-muted">
+                <span>Broker 서버에 등록된 종목별 모의 승인 참조와 맞아야 개시됩니다.</span>
+                {view.demoSupportReference && (
+                  <button
+                    type="button"
+                    onClick={() => setReason(view.demoSupportReference ?? "")}
+                    className="shrink-0 rounded border border-dashed border-brand/50 px-2 py-1 font-bold text-brand hover:bg-brand-soft"
+                  >
+                    시연용 값 채우기
+                  </button>
+                )}
+              </div>
             )}
 
             {error && (
@@ -307,7 +356,7 @@ export function ListingDetailClient({ view }: { view: ListingView }) {
               <button
                 type="button"
                 onClick={submit}
-                disabled={pending || (mode === "restrict" && reason.trim() === "")}
+                disabled={pending || reason.trim() === ""}
                 className={`h-11 flex-1 rounded-xl text-body font-bold text-white transition hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-40 ${
                   mode === "restrict" ? "bg-up" : "bg-accent"
                 }`}

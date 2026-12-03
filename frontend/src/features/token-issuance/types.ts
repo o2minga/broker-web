@@ -1,7 +1,7 @@
 import type { HistoryEntry } from "@/features/applications/types";
 import type { OwnerApproval } from "@/features/owner-approval/types";
 
-export const ISSUE_STATUSES = ["READY", "WAITING_APPROVAL", "ISSUING", "ISSUED", "CONFIRMED"] as const;
+export const ISSUE_STATUSES = ["READY", "WAITING_APPROVAL", "ISSUING", "ISSUED", "CONFIRMED", "FAILED", "ON_HOLD"] as const;
 export type IssueStatus = (typeof ISSUE_STATUSES)[number];
 
 export const ISSUE_STATUS_LABELS: Record<IssueStatus, string> = {
@@ -10,6 +10,8 @@ export const ISSUE_STATUS_LABELS: Record<IssueStatus, string> = {
   ISSUING: "발행 진행 중",
   ISSUED: "발행 완료",
   CONFIRMED: "발행 확정",
+  FAILED: "발행 실패",
+  ON_HOLD: "발행 보류",
 };
 
 export function isIssueStatus(value: unknown): value is IssueStatus {
@@ -44,6 +46,8 @@ export interface TokenIssuance {
   requestedAt?: string;
   finalizedAt?: string;
   confirmedAt?: string;
+  /** 비동기 처리에 실패한 경우의 사유 코드(failureCode). 발행 수량은 반영되지 않는다. */
+  failure?: { code: string; at: string };
   log: HistoryEntry[];
 }
 

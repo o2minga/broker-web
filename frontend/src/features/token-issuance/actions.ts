@@ -1,7 +1,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { ChainAdminError, assertIssuanceReady } from "@/features/chain-admin/store";
 import { currentUser } from "@/features/portal/data";
+import { failureMessageOf } from "@/shared/api/errors";
 import { SESSION_EXPIRED_MESSAGE, hasValidSession } from "@/shared/lib/auth";
 import {
   IssuanceRuleError,
@@ -9,6 +11,7 @@ import {
   finalizeIssuance,
   lockIssuanceManifest,
   registerIssuanceApproval,
+  simulateIssuanceFailure,
 } from "./store";
 import type { ActionResult } from "./types";
 
@@ -17,7 +20,7 @@ async function run(mutate: (nowIso: string) => void): Promise<ActionResult> {
   try {
     mutate(new Date().toISOString());
   } catch (error) {
-    if (error instanceof IssuanceRuleError) return { ok: false, message: error.message };
+    if (error instanceof IssuanceRuleError || error instanceof ChainAdminError) return { ok: false, message: error.message };
     throw error;
   }
   revalidatePath("/token-issuance");
@@ -25,7 +28,11 @@ async function run(mutate: (nowIso: string) => void): Promise<ActionResult> {
 }
 
 export async function lockIssuanceManifestAction(productNo: string): Promise<ActionResult> {
-  return run((now) => lockIssuanceManifest(productNo, currentUser.name, now));
+  return run((now) => {
+    // 종목·컨트랙트·신원 등록이 끝나 있어야 발행 작업을 만든다.
+    assertIssuanceReady(productNo);
+    lockIssuanceManifest(productNo, currentUser.name, now);
+  });
 }
 
 export async function registerOwnerApprovalAction(productNo: string, txHash: string): Promise<ActionResult> {
@@ -33,7 +40,26 @@ export async function registerOwnerApprovalAction(productNo: string, txHash: str
 }
 
 export async function finalizeIssuanceAction(productNo: string): Promise<ActionResult> {
-  return run((now) => finalizeIssuance(productNo, currentUser.name, now));
+  if (!(await hasValidSession())) return { ok: false, message: SESSION_EXPIRED_MESSAGE };
+  let failure: ReturnType<typeof finalizeIssuance>;
+  try {
+    failure = finalizeIssuance(productNo, currentUser.name, new Date().toISOString());
+  } catch (error) {
+    if (error instanceof IssuanceRuleError) return { ok: false, message: error.message };
+    throw error;
+  }
+  // 처리 실패도 상태가 바뀐 것이므로 화면을 다시 불러온다.
+  revalidatePath("/token-issuance");
+  if (failure) {
+    return { ok: false, message: `발행을 보류했습니다 (${failure.failureCode}): ${failureMessageOf(failure.failureCode)} ${failure.detail}` };
+  }
+  return { ok: true };
+}
+
+/** 개발 환경 시연용: 처리 중인 발행을 실패 상태로 만든다. */
+export async function simulateIssuanceFailureAction(productNo: string): Promise<ActionResult> {
+  if (process.env.NODE_ENV === "production") return { ok: false, message: "시연 기능은 운영 환경에서 쓸 수 없습니다." };
+  return run((now) => simulateIssuanceFailure(productNo, now));
 }
 
 export async function confirmIssuanceAction(productNo: string): Promise<ActionResult> {

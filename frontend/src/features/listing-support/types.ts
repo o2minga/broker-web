@@ -15,6 +15,12 @@ export const LISTING_STATUS_LABELS: Record<ListingStatus, string> = {
   CLOSED: "거래 종료",
 };
 
+/**
+ * 주소별 동결·해제(API SEC-045)의 쓰기 스위치. 명세상 실제 컨트랙트 ABI를 확인하기 전에는 쓰기를 비활성으로 둔다.
+ * ABI 확인 뒤 true로 바꾸고 store의 restrictTransfer를 백엔드 호출로 연결한다.
+ */
+export const TRANSFER_RESTRICTION_WRITE_ENABLED = false;
+
 /** 사업 종료 대기로 거래를 제한할 때 쓰는 사유. 이 사유의 제한은 신규 주문만 막고 기존 체결의 결제·이전은 계속 처리한다. */
 export const CLOSURE_REASON = "사업 종료 대기";
 

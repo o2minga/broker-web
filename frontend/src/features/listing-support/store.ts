@@ -1,8 +1,9 @@
 // 종목 거래 관리 저장소(Mock). 발행과 최초 권리 대사가 끝난 증권이 종목으로 들어온다.
-// 별도 거래지원 승인은 없다. 발행 확정과 대사가 끝나면 자동으로 거래 가능이 되고,
-// 직원은 거래를 제한·해제한다. 종료는 사업 종료 절차가 처리한다.
+// 발행 확정과 대사가 끝나면 직원이 거래 개시(API SEC-023)를 눌러 주문 접수를 시작한다.
+// 거래 중에는 거래를 제한·해제한다. 종료는 사업 종료 절차가 처리한다.
 import { appendHistory, getApplication } from "@/features/applications/store";
 import type { Application } from "@/features/applications/types";
+import { SEED_SETTLED_APPLICATION } from "@/features/subscriptions/store";
 import { issuanceOf, listReconciledIssuances } from "@/features/token-issuance/store";
 import { kstDateKey } from "@/shared/lib/datetime";
 import {
@@ -39,9 +40,9 @@ function codeOf(productNo: string): string {
   return `STO${String(120 + Number.parseInt(productNo.slice(-4), 10)).padStart(6, "0")}`;
 }
 
-/** 발행이 확정된 종목은 자동으로 거래 가능이 된다(거래지원 승인 단계 없음). */
+/** 시연 데이터: 이미 거래가 시작된 종목(주문·분배 시연 데이터의 기준)은 발행 확정 시각에 개시된 것으로 시작한다. 그 밖의 종목은 직원이 거래 개시를 처리한다. */
 function syncTradable(listing: Listing) {
-  if (listing.status !== "NOT_TRADABLE") return;
+  if (listing.status !== "NOT_TRADABLE" || listing.applicationId !== SEED_SETTLED_APPLICATION) return;
   const issuance = issuanceOf(listing.applicationId);
   if (issuance?.status !== "CONFIRMED" || !issuance.confirmedAt) return;
   listing.status = "TRADABLE";
@@ -50,7 +51,7 @@ function syncTradable(listing: Listing) {
     at: issuance.confirmedAt,
     actor: "시스템",
     action: TRADABLE_ACTION,
-    note: "발행 확정·대사 완료로 자동 전환",
+    note: "시연 데이터: 발행 확정·대사 완료 후 거래 개시",
   });
 }
 
@@ -123,14 +124,14 @@ export function getListingRow(code: string): ListingRow | null {
 
 function mustGet(code: string): Listing {
   const listing = [...store().values()].find((item) => item.code === code);
-  if (!listing) throw new ListingRuleError("LST-404", "종목을 찾을 수 없습니다.");
+  if (!listing) throw new ListingRuleError("COMMON-004", "종목을 찾을 수 없습니다.");
   return listing;
 }
 
 function assertStatus(listing: Listing, allowed: ListingStatus[], action: string) {
   if (!allowed.includes(listing.status)) {
     throw new ListingRuleError(
-      "LST-409",
+      "COMMON-005",
       `현재 상태에서는 ${action}할 수 없습니다. 화면을 새로고침해 최신 상태를 확인해 주세요.`,
     );
   }
@@ -140,30 +141,76 @@ function record(listing: Listing, actor: string, action: string, note?: string, 
   listing.history.push({ at, actor, action, note });
 }
 
-export function restrictTrading(code: string, reason: string, actor: string, nowIso: string) {
+/** Broker 서버가 종목별로 가진 모의 거래지원 승인 참조(시연용). 실제 연동 때는 서버가 대조한다. */
+export function supportReferenceOf(productNo: string): string {
+  return `SUP-${productNo}`;
+}
+
+/**
+ * 거래 개시(API SEC-023 trading-activations): 발행 확정·대사가 끝난 종목에 모의 거래지원 승인 참조를 대조해 주문 접수를 시작한다.
+ */
+export function activateTrading(code: string, supportReference: string, actor: string, nowIso: string, expectedVersion?: number) {
   const listing = mustGet(code);
-  assertStatus(listing, ["TRADABLE"], "거래를 제한");
+  assertVersion(listing, expectedVersion);
+  assertStatus(listing, ["NOT_TRADABLE"], "거래를 개시");
+  if (issuanceOf(listing.applicationId)?.status !== "CONFIRMED") {
+    throw new ListingRuleError("COMMON-007", "발행 확정과 대사가 끝나지 않은 종목은 거래를 개시할 수 없습니다.");
+  }
+  const reference = supportReference.trim();
+  if (reference === "") throw new ListingRuleError("COMMON-001", "거래지원 승인 참조를 입력해 주세요.");
+  if (reference !== supportReferenceOf(listing.productNo)) {
+    throw new ListingRuleError("COMMON-007", "거래지원 승인 참조가 서버에 등록된 값과 다릅니다. 참조를 다시 확인해 주세요.");
+  }
+  listing.status = "TRADABLE";
+  listing.tradableAt = nowIso;
+  record(listing, actor, TRADABLE_ACTION, `거래 개시 · 승인 참조 ${reference}`, nowIso);
+  appendHistory(listing.applicationId, actor, "거래 개시", listing.code);
+}
+
+/** 종목의 변경 버전. 상태가 바뀔 때마다 이력이 한 줄 늘어나므로 이력 수를 쓴다(낙관적 잠금, API의 expectedVersion). */
+export function versionOf(listing: Listing): number {
+  return listing.history.length;
+}
+
+function assertVersion(listing: Listing, expectedVersion?: number) {
+  if (expectedVersion !== undefined && expectedVersion !== versionOf(listing)) {
+    throw new ListingRuleError("COMMON-005", "다른 처리로 종목 정보가 바뀌었습니다. 화면을 새로고침해 최신 상태를 확인해 주세요.");
+  }
+}
+
+function reasonOf(reason: string, label: string): string {
   const text = reason.trim();
-  if (text === "") throw new ListingRuleError("LST-006", "제한 사유를 입력해 주세요.");
-  if (text.length > REASON_MAX) throw new ListingRuleError("LST-006", `사유는 ${REASON_MAX}자 이내로 입력해 주세요.`);
+  if (text === "") throw new ListingRuleError("COMMON-001", `${label} 사유를 입력해 주세요.`);
+  if (text.length > REASON_MAX) throw new ListingRuleError("COMMON-001", `사유는 ${REASON_MAX}자 이내로 입력해 주세요.`);
+  return text;
+}
+
+/** 거래 제한(API SEC-046 trading-suspensions): 사유와 expectedVersion을 받는다. */
+export function restrictTrading(code: string, reason: string, actor: string, nowIso: string, expectedVersion?: number) {
+  const listing = mustGet(code);
+  assertVersion(listing, expectedVersion);
+  assertStatus(listing, ["TRADABLE"], "거래를 제한");
+  const text = reasonOf(reason, "제한");
   listing.status = "RESTRICTED";
   listing.restrictReason = text;
   record(listing, actor, "거래 제한", text, nowIso);
 }
 
-/** 제한 해제: 발행 확정이 끝났고 사업 종료 대기가 아닌 종목만 거래 가능으로 돌아온다. */
-export function resumeTrading(code: string, actor: string, nowIso: string) {
+/** 제한 해제(API SEC-047 trading-resumptions): 사유와 expectedVersion을 받는다. 발행 확정이 끝났고 사업 종료 대기가 아닌 종목만 거래 가능으로 돌아온다. */
+export function resumeTrading(code: string, reason: string, actor: string, nowIso: string, expectedVersion?: number) {
   const listing = mustGet(code);
+  assertVersion(listing, expectedVersion);
   assertStatus(listing, ["RESTRICTED"], "거래 제한을 해제");
   if (listing.restrictReason === CLOSURE_REASON) {
-    throw new ListingRuleError("LST-409", "사업 종료 절차가 진행 중인 종목은 거래 제한을 해제할 수 없습니다.");
+    throw new ListingRuleError("COMMON-005", "사업 종료 절차가 진행 중인 종목은 거래 제한을 해제할 수 없습니다.");
   }
   if (issuanceOf(listing.applicationId)?.status !== "CONFIRMED") {
-    throw new ListingRuleError("LST-422", "발행 확정이 끝나지 않은 종목은 거래 제한을 해제할 수 없습니다.");
+    throw new ListingRuleError("COMMON-007", "발행 확정이 끝나지 않은 종목은 거래 제한을 해제할 수 없습니다.");
   }
+  const text = reasonOf(reason, "해제");
   listing.status = "TRADABLE";
   listing.restrictReason = undefined;
-  record(listing, actor, "거래 제한 해제", undefined, nowIso);
+  record(listing, actor, "거래 제한 해제", text, nowIso);
 }
 
 /** 거래 종료: 사업 종료 및 권리 소멸 절차가 종료를 확정할 때만 호출된다. */
@@ -171,7 +218,7 @@ export function closeTrading(code: string, reason: string, actor: string, nowIso
   const listing = mustGet(code);
   assertStatus(listing, ["TRADABLE", "RESTRICTED"], "거래를 종료");
   if (reason !== CLOSURE_CONFIRM_REASON) {
-    throw new ListingRuleError("LST-409", "거래 종료는 사업 종료 및 권리 소멸 관리에서 종료를 확정할 때 처리됩니다.");
+    throw new ListingRuleError("COMMON-005", "거래 종료는 사업 종료 및 권리 소멸 관리에서 종료를 확정할 때 처리됩니다.");
   }
   listing.status = "CLOSED";
   listing.closedAt = nowIso;

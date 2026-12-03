@@ -22,14 +22,14 @@ export class CompanyRuleError extends Error {
 }
 
 const globalStore = globalThis as typeof globalThis & {
-  __companyStoreV4?: Map<string, CompanyRegistration>;
+  __companyStoreV6?: Map<string, CompanyRegistration>;
 };
 
 function store(): Map<string, CompanyRegistration> {
-  if (!globalStore.__companyStoreV4) {
-    globalStore.__companyStoreV4 = new Map(createSeedCompanies().map((company) => [company.id, company]));
+  if (!globalStore.__companyStoreV6) {
+    globalStore.__companyStoreV6 = new Map(createSeedCompanies().map((company) => [company.id, company]));
   }
-  return globalStore.__companyStoreV4;
+  return globalStore.__companyStoreV6;
 }
 
 function includes(haystack: string, needle?: string) {

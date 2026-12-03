@@ -1,5 +1,8 @@
 import { confirmationOf } from "@/features/offering-terms/store";
+import { failureMessageOf } from "@/shared/api/errors";
+import { formatKstDateTime } from "@/shared/lib/datetime";
 import { formatUnits } from "@/shared/lib/money";
+import type { AsyncNoticeData } from "@/shared/ui/AsyncNotice";
 import { dotDateTime, ledgerTotal, shorten, tokenAddressOf } from "../chain";
 import { demoApprovalTxHash, ledgerOf, manifestOf, nextStepOf, ownerAddressOfIssue, reconcile, type IssueRow } from "../store";
 import { MINT_METHOD, NETWORK, TOKEN_STANDARD } from "../types";
@@ -7,7 +10,44 @@ import { IssueDetailClient, type IssueView } from "./IssueDetailClient";
 
 const dash = "-";
 
-function buildView({ issuance, application }: IssueRow): IssueView {
+function noticeOf({ issuance }: IssueRow): AsyncNoticeData | undefined {
+  const rows: Array<[string, string]> = [];
+  if (issuance.operationId) rows.push(["작업 ID", issuance.operationId]);
+  if (issuance.txHash) rows.push(["거래 해시", shorten(issuance.txHash)]);
+  if (issuance.status === "ISSUING") {
+    if (issuance.requestedAt) rows.push(["접수", formatKstDateTime(issuance.requestedAt)]);
+    return {
+      state: "processing",
+      title: "발행 작업을 처리 중입니다 (접수됨)",
+      body: "Owner 승인을 확인했고 Operator 계정이 발행 거래를 보냈습니다. 블록이 확정(finalized)되면 '발행 증빙 확인'으로 온체인 수량과 고객계좌부를 대사합니다. 그때까지 발행 완료로 보지 않습니다.",
+      rows,
+    };
+  }
+  if (issuance.status === "FAILED") {
+    const code = issuance.failure?.code;
+    if (issuance.failure) rows.push(["실패", formatKstDateTime(issuance.failure.at)]);
+    return {
+      state: "failed",
+      title: "발행 처리에 실패했습니다",
+      failureCode: code,
+      body: `${failureMessageOf(code) ?? "처리에 실패했습니다."} 실패가 확정되어 고객계좌부와 발행 상태는 완료로 바뀌지 않았습니다. 같은 종목을 다시 발행하는 절차는 명세에 없으니, 원인을 확인한 뒤 담당 팀과 정해 주세요.`,
+      rows,
+    };
+  }
+  if (issuance.status === "ON_HOLD") {
+    return {
+      state: "hold",
+      title: "발행이 보류되었습니다",
+      failureCode: issuance.failure?.code,
+      body: `${failureMessageOf(issuance.failure?.code) ?? "결과를 확정하지 못했습니다."} 자동 처리를 멈췄습니다. 새로 발행하지 말고, 체인 작업·시도 이력에서 기존 작업(같은 해시·작업 키)을 조회해 결과를 확인한 뒤 재개합니다. 장부 불일치는 원장 처리 관리에서 재처리(reason 필수)를 요청합니다.`,
+      rows,
+    };
+  }
+  return undefined;
+}
+
+function buildView(row: IssueRow): IssueView {
+  const { issuance, application } = row;
   const status = issuance.status;
   const ledger = ledgerOf(issuance);
   const recon = reconcile(issuance);
@@ -18,13 +58,16 @@ function buildView({ issuance, application }: IssueRow): IssueView {
 
   const onchainLabel = issued ? formatUnits(recon.onchain) : dash;
   const matchLabel = issued ? (recon.matched ? "일치" : "불일치") : "대기";
-  const proofLabel = issued ? "finalized (확인 완료)" : status === "ISSUING" ? "처리 중 (블록 확정 대기)" : "대기";
+  const proofLabel = issued ? "finalized (확인 완료)" : status === "ISSUING" ? "처리 중 (블록 확정 대기)" : status === "FAILED" ? "실패" : "대기";
   const proofTone = issued ? "ok" : "wait";
 
   return {
     productNo: issuance.productNo,
     title: application.project.title,
     status,
+    notice: noticeOf(row),
+    // 시연용 실패 만들기는 개발 환경에서만 보인다.
+    demoFail: status === "ISSUING" && process.env.NODE_ENV !== "production",
     next: nextStepOf(issuance),
     approval: {
       kind: "ISSUANCE",
@@ -78,7 +121,7 @@ function buildView({ issuance, application }: IssueRow): IssueView {
       },
       {
         label: "④ 온체인 발행 실행",
-        value: issued ? `완료 (${MINT_METHOD})` : status === "ISSUING" ? "진행 중" : "대기",
+        value: issued ? `완료 (${MINT_METHOD})` : status === "ISSUING" ? "처리 중" : status === "FAILED" ? `실패 (${issuance.failure?.code ?? "-"})` : "대기",
         tone: issued ? "done" : status === "ISSUING" ? "doing" : "todo",
       },
       {

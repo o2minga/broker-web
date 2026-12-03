@@ -7,6 +7,8 @@ const tones: Record<IssueStatus, StatusTone> = {
   ISSUING: "progress",
   ISSUED: "done",
   CONFIRMED: "done",
+  FAILED: "fail",
+  ON_HOLD: "caution",
 };
 
 /** 발행 상태 */

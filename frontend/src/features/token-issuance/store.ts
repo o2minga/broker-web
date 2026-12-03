@@ -232,14 +232,14 @@ export function nextStepOf(issuance: TokenIssuance): NextStep | null {
 
 function mustGet(productNo: string): TokenIssuance {
   const issuance = [...store().values()].find((item) => item.productNo === productNo);
-  if (!issuance) throw new IssuanceRuleError("TKN-404", "발행 대상 상품이 아닙니다. 전자등록이 완료된 상품만 발행할 수 있습니다.");
+  if (!issuance) throw new IssuanceRuleError("COMMON-004", "발행 대상 상품이 아닙니다. 전자등록이 완료된 상품만 발행할 수 있습니다.");
   return issuance;
 }
 
 function assertStatus(issuance: TokenIssuance, allowed: IssueStatus[], action: string) {
   if (!allowed.includes(issuance.status)) {
     throw new IssuanceRuleError(
-      "TKN-409",
+      "COMMON-005",
       `현재 상태에서는 ${action}할 수 없습니다. 화면을 새로고침해 최신 상태를 확인해 주세요.`,
     );
   }
@@ -258,15 +258,15 @@ export function manifestOf(issuance: TokenIssuance): Manifest {
   });
 }
 
-/** SEC-019: 발행 명세를 확정하고 Owner 승인을 기다린다. 수량·수신자 적격성은 이 시점에 확인한다. */
+/** API SEC-019: 발행 명세를 확정하고 Owner 승인을 기다린다. 수량·수신자 적격성은 이 시점에 확인한다. */
 export function lockIssuanceManifest(productNo: string, actor: string, nowIso: string) {
   const issuance = mustGet(productNo);
-  if (issuance.operationId) throw new IssuanceRuleError("TKN-409", `이미 발행을 요청했습니다 (${issuance.operationId}).`);
+  if (issuance.operationId) throw new IssuanceRuleError("ISSUE-004", `이미 발행을 요청했습니다 (${issuance.operationId}).`);
   assertStatus(issuance, ["READY"], "발행 명세를 확정");
   const finalUnits = finalIssuedUnits(issuance.applicationId);
   if (finalUnits !== issuance.units) {
     throw new IssuanceRuleError(
-      "TKN-424",
+      "ISSUE-002",
       `발행 수량이 최종 발행 수량과 다릅니다. 발행 ${formatUnits(issuance.units)} / 최종 ${finalUnits ? formatUnits(finalUnits) : "미확정"}`,
     );
   }
@@ -276,7 +276,7 @@ export function lockIssuanceManifest(productNo: string, actor: string, nowIso: s
     const detail = failures.map((item) => `${item.accountNo}(${item.reasons.join(", ")})`).join(" / ");
     record(issuance, actor, "발행 거부", `수신자 ${failures.length}명 미적격 · 배치 전체 발행 0좌 · ${detail}`, nowIso);
     throw new IssuanceRuleError(
-      "TKN-425",
+      "IDENTITY-002",
       `수신 계좌 ${failures.length}개가 발행 조건을 충족하지 못해 배치 전체를 발행하지 않았습니다(신규 발행 0좌): ${detail}`,
     );
   }
@@ -289,7 +289,7 @@ export function lockIssuanceManifest(productNo: string, actor: string, nowIso: s
 }
 
 /**
- * SEC-021: Owner가 직접 서명해 보낸 승인 거래의 해시를 등록한다.
+ * API SEC-021: Owner가 직접 서명해 보낸 승인 거래의 해시를 등록한다.
  * 서버는 Owner 개인키를 갖지 않는다. 거래를 확인하면 Operator 계정이 발행을 실행한다.
  */
 export function registerIssuanceApproval(productNo: string, txHash: string, actor: string, nowIso: string) {
@@ -339,21 +339,43 @@ export function demoApprovalTxHash(productNo: string): string {
   return expectedApprovalTxHash(manifestOf(mustGet(productNo)));
 }
 
-/** 블록 확정(finalized)을 확인하고 대사한다. 수량이 어긋나면 발행 완료로 넘기지 않는다. */
-export function finalizeIssuance(productNo: string, actor: string, nowIso: string) {
+/**
+ * 비동기 발행 작업의 실패를 기록한다. failureCode(BC-004~008)를 남기고 발행 완료로 넘기지 않는다.
+ * 03_STATUS_CODE: FAILED는 실행되지 않았거나 실패가 확정(revert)된 경우만이다.
+ * 결과 불명(BC-005)·대사 불일치(BC-008)·체인 성공 뒤 DB 실패(BC-007)는 ON_HOLD로 두고, 기존 작업을 조회한 뒤 재개한다.
+ */
+function failIssuance(issuance: TokenIssuance, code: string, detail: string, nowIso: string) {
+  const hold = code === "BC-005" || code === "BC-007" || code === "BC-008";
+  issuance.status = hold ? "ON_HOLD" : "FAILED";
+  issuance.failure = { code, at: nowIso };
+  issuance.finalizedAt = undefined;
+  issuance.blockNumber = undefined;
+  record(issuance, SYSTEM, hold ? "발행 보류" : "발행 처리 실패", `${code} · ${detail}`, nowIso);
+}
+
+/** 개발 환경 시연용: 처리 중인 발행을 체인 실패(revert)로 만든다. 운영에서는 호출되지 않는다. */
+export function simulateIssuanceFailure(productNo: string, nowIso: string) {
+  const issuance = mustGet(productNo);
+  assertStatus(issuance, ["ISSUING"], "처리 실패를 시연");
+  failIssuance(issuance, "BC-004", "시연용 실패(트랜잭션 revert)", nowIso);
+}
+
+/**
+ * 블록 확정(finalized)을 확인하고 대사한다. 수량이 어긋나면 발행 완료로 넘기지 않고 보류(ON_HOLD, BC-008)로 둔다.
+ * 반환값이 있으면 처리 실패다(failureCode).
+ */
+export function finalizeIssuance(productNo: string, actor: string, nowIso: string): { failureCode: string; detail: string } | undefined {
   const issuance = mustGet(productNo);
   assertStatus(issuance, ["ISSUING"], "발행 증빙을 확인");
-  if (!issuance.operationId) throw new IssuanceRuleError("TKN-422", "발행 요청 기록이 없습니다.");
+  if (!issuance.operationId) throw new IssuanceRuleError("COMMON-007", "발행 요청 기록이 없습니다.");
   issuance.blockNumber = blockNumberOf(issuance.operationId);
   issuance.finalizedAt = nowIso;
   const result = reconcile(issuance);
   if (!result.matched) {
-    issuance.finalizedAt = undefined;
-    issuance.blockNumber = undefined;
-    throw new IssuanceRuleError(
-      "TKN-423",
-      `발행 대사가 일치하지 않습니다. 예정 ${formatUnits(result.expected)} / 온체인 ${formatUnits(result.onchain)} / 고객계좌부 ${formatUnits(result.ledger)}`,
-    );
+    const detail = `예정 ${formatUnits(result.expected)} / 온체인 ${formatUnits(result.onchain)} / 고객계좌부 ${formatUnits(result.ledger)}`;
+    failIssuance(issuance, "BC-008", detail, nowIso);
+    appendHistory(issuance.applicationId, actor, "토큰 발행 보류", "BC-008");
+    return { failureCode: "BC-008", detail };
   }
   issuance.status = "ISSUED";
   record(issuance, SYSTEM, "블록 확정(finalized)", `블록 #${issuance.blockNumber.toLocaleString("ko-KR")}`, nowIso);
@@ -366,7 +388,7 @@ export function confirmIssuance(productNo: string, actor: string, nowIso: string
   const issuance = mustGet(productNo);
   assertStatus(issuance, ["ISSUED"], "발행을 확정");
   if (!reconcile(issuance).matched) {
-    throw new IssuanceRuleError("TKN-423", "발행 대사가 일치해야 발행을 확정할 수 있습니다.");
+    throw new IssuanceRuleError("BC-008", "발행 대사가 일치해야 발행을 확정할 수 있습니다.");
   }
   issuance.status = "CONFIRMED";
   issuance.confirmedAt = nowIso;

@@ -1,6 +1,38 @@
 # 증권사 웹 ↔ 팀 API 명세(v9) 차이 목록
 
-> 2026-12-03: 최신 v2 명세(SEC-001~060, 상태·오류 코드 문서)로 호출 계층(`src/shared/api/`)을 맞췄다. 봉투 없는 응답, problem+json 오류, 접두사 `/api/v1`(`/broker` 제거, 인증만 `/broker/auth/*`), POST 멱등 키 필수. 아래 API 번호(API-xxx)와 화면별 표는 v9 기준이라 아직 SEC 번호로 갱신하지 않았다.
+> 2026-12-03: 최신 v2 명세(SEC-001~060, 상태·오류 코드 문서)로 호출 계층(`src/shared/api/`)을 맞췄다. 봉투 없는 응답, problem+json 오류, 접두사 `/api/v1`(`/broker` 제거, 인증만 `/broker/auth/*`), POST 멱등 키 필수. 아래 API 번호(API-xxx)와 화면별 표는 v9 기준이라 아직 v2 번호로 갱신하지 않았다. 화면별 요구사항 ID와 v2 API ID 대응은 [화면_API_번호_대응표.md](화면_API_번호_대응표.md)에 정리했다(두 번호 체계는 접두사만 같은 별개다).
+
+> 2026-12-03: 최신 v2 명세에 거래 개시(SEC-023, `supportReference`)가 다시 있어, 거래지원 승인 폐기(v9) 결정을 되돌려 직원이 거래 개시를 누르도록 했다. 시연 데이터의 기존 거래 종목만 이미 개시된 상태로 시작한다. 거래 제한·해제는 사유와 expectedVersion을 보낸다(SEC-046·047). 주소별 동결(SEC-045)은 ABI 확인 전이라 화면만 두고 쓰기를 막았다.
+
+## 상태값 변환기와 오류 코드 현황 (2026-12-03, 03·04 문서 기준)
+
+백엔드 상태값(03_STATUS_CODE)을 웹 상태로 바꾸는 변환기는 각 기능 폴더의 `api-status.ts`에 있다. 모르는 값은 조용히 넘기지 않고 `UnknownStatusError`를 던진다.
+
+| 변환기 | 명세 상태 | 웹과 다른 점 |
+|---|---|---|
+| companies | COMPANY | |
+| applications | PROJECT_REVIEW | 웹의 "승인 대기"는 UNDER_REVIEW + 가치평가 결과로 구분 |
+| issuance-requests | ISSUANCE_APPLICATION | |
+| contracts | INVESTMENT_CONTRACT | 버전 목록으로 웹 상태를 계산 |
+| offerings | OFFERING | 공개 단계와 증권신고 상태 두 가지로 변환. 웹의 정정 요구·수리는 명세에 없음, 취소는 웹에 없음 |
+| allocation-mgmt | ALLOCATION_RUN | 웹의 "계산 완료(확정 전)"는 명세에 없음, 실패는 웹에 없음 |
+| payment-refund | PAYMENT_RECONCILIATION_RUN | 웹 상태는 환불액을 함께 봐야 정해짐(`prStatusOf`) |
+| registrations | ELECTRONIC_REGISTRATION | |
+| token-issuance | INITIAL_ISSUANCE | 웹의 "발행 확정"은 명세에 없는 웹 전용 단계 |
+| payout | FUNDING_PAYOUT | 웹의 "지급 준비"는 웹 전용, 실패는 웹에 없음 |
+| listing-support | SECURITY.trading_status · lifecycle_status | 종료 시작 즉시 CLOSED이므로 생애주기와 함께 판단 |
+| order-management | TRADE_ORDER | ROUTING·OPEN은 "접수"로 묶음 |
+| trade-settlement | EXECUTION · CASH_SETTLEMENT · chain/ledger status | |
+| distribution | DISTRIBUTION_ROUND · LINE · PERFORMANCE_REPORT · PAYOUT_REQUEST · DISTRIBUTION_PAYMENT | 보류(ON_HOLD)를 보여 줄 화면 필요 |
+| business-closure | CLOSEOUT | 소각 실패(FAILED)는 "불일치"로 표시 |
+| ledger-issues | RECONCILIATION_CASE | 조사 중·재처리 대기는 "확인 완료", 보류는 "미처리" |
+
+**2026-12-03 추가한 변환기**: `subscriptions/api-status.ts`(SUBSCRIPTION, SUBSCRIPTION_PAYMENT), `chain-admin/api-status.ts`(CONTRACT_REGISTRATION, INVESTOR_VERIFICATION, IDENTITY_REGISTRATION, CHAIN_OPERATION, CHAIN_ATTEMPT). 토큰·체인 상태는 웹 이름이 명세와 같아 값 검증용이다(모르는 값은 `UnknownStatusError`). 청약 건은 웹에 건별 상태가 없어 명세 이름 그대로 두고 문구만 붙였다. 청약 납입은 웹의 환불 상태(NONE·COMPLETED)로 줄여 보이며, FAILED(납입 실패)와 환불 진행 중 표시는 연동 전에 화면에 추가해야 한다. 이 변환기들은 아직 화면이 읽지 않는다(백엔드 응답을 받을 때 쓴다).
+**변환기가 없는 상태**: CHAIN_OPERATION_STEP, CHAIN_EVENT 등 화면이 아직 없는 상태.
+
+**오류 코드**: 04 문서의 코드는 `src/shared/api/errors.ts`에 문구와 함께 있다. 발행·사업 종료·거래지원 저장소는 이 코드를 쓴다. 나머지 저장소의 `APP-`, `OFR-`, `ORD-`, `DST-` 같은 코드는 임시 저장소 안에서만 쓰는 값이고 일부 임시 API 라우트가 이 값으로 HTTP 상태를 정한다. 백엔드에 연결하면 저장소가 API 호출로 바뀌고 백엔드의 04 코드가 오므로, 그때 라우트와 함께 정리한다.
+
+> 2026-12-03: "토큰·체인" 메뉴를 추가했다. 종목 생성(SEC-042), Owner 배포 결과 등록(043)·조회(052), 투자자 신원 등록(044)·조회(053), 투자자 검증(048), 지갑 매핑(049), 체인 작업·시도 이력(BC-010·011)이다. 모두 임시 저장소로 동작한다. 투자자 검증 거절은 발행 수신자 적격성에 반영된다. 발행 명세 확정은 이제 선행 조건을 확인한다. 업무 종목, 확인된(VERIFIED) 컨트랙트 등록, 수신 투자자 전원의 지갑 매핑(IDENTITY-001)과 종목 신원 등록(IDENTITY-002)이 없으면 막힌다(`chain-admin/store.ts`의 `assertIssuanceReady`, 발행 서버 액션이 호출). 연동 후에는 서버가 같은 검사를 해야 한다.
 
 기준 문서: `1ST_WON_API_SPEC_v9.pdf`, `1ST_WON_ERD_FINAL_v9.pdf` (v2/v3 기준으로 쓴 내용은 아래 "v9 반영"에서 갱신했다)
 대상: 증권사 웹(현업 포털). 이 포털은 `/api/v1/broker/...`를 호출하는 쪽이다.
@@ -160,3 +192,9 @@
 - 분배 회차 등록(090)의 입력(회차번호, 기간, 기준시각) 확정
 - 내부 ID(bigint)와 화면 표시용 코드(예: 신청번호)를 어떻게 구분해서 줄지
 - 로그인(API-113)은 중요도 "하"인데, 다른 API 시험 전에 먼저 구현되는지. 늦어지면 개발용 고정 토큰으로 먼저 연결할지
+
+> 2026-12-03: 비동기 처리(202 접수 → 상태 조회) 표시를 넣었다. 공용 `shared/ui/AsyncNotice`가 처리 중·실패(failureCode)·보류를 안내한다. 발행은 ISSUING("접수됨, 블록 확정 대기"), FAILED(BC-004~008 코드와 문구), ON_HOLD를 보여 주고, 증빙 확인에서 대사가 어긋나면 오류를 던지지 않고 FAILED(BC-008)로 둔다(`TokenIssuance.failure`). 사업 종료는 PROCESSING("소각 접수, 대사 대기")과 MISMATCH(BC-008, 불일치 항목)를 보여 준다. Owner 승인 등록 완료 메시지도 "접수" 기준으로 바꿨다. 개발 환경에서만 발행 처리 중 화면에 "시연용: 체인 처리 실패로 만들기" 버튼이 보인다. 소각 FAILED 상태와 자동 새로고침(폴링)은 팀 결정·연동 후 정한다.
+
+> 2026-12-03 발행 재처리 확인(03·04·02 명세): 발행·체인 작업의 FAILED는 "실행되지 않았거나 실패가 확정(BC-004 revert)된 경우"만이다. 결과 불명(BC-005)·대사 불일치(BC-008)·체인 성공 뒤 DB 반영 실패(BC-007)는 ON_HOLD이고, 새로 발행하지 않고 "기존 작업(같은 해시·작업 키·nonce)을 조회한 뒤 재개"한다(체인 성공 후 DB 실패는 DB 반영만 재처리). 재처리 API는 발행 전용이 없고 SEC-038(`POST /reconciliation-cases/{id}/retries`, reason 필수, 202)뿐이며 장부 불일치·미확정 처리 사례용이다. 그래서 대사 불일치는 FAILED가 아니라 ON_HOLD(BC-008)로 두도록 고쳤다. **명세에 없는 것**: FAILED 발행을 다시 시도하는 절차(새 작업을 만드는지, ISSUE-004 "이미 발행된 종목"과의 관계). 팀에 확인이 필요하고, 정해지기 전에는 재시도 버튼을 만들지 않는다.
+
+> 2026-12-03 로그인 대조(02 명세): 02 문서에는 인증 설계가 둘 있다. (1) **현재 구현된 JWT**: `POST /api/v1/broker/auth/login` → `accessToken`, `expiresAt`, 보호 API는 `Authorization: Bearer`, 로그아웃 204(클라이언트가 토큰 폐기). 웹은 이쪽에 맞춰져 있다(`shared/api/auth.ts`, `AUTH_PATHS`, 토큰을 서버가 쿠키에 보관). (2) **v2 세션 설계 제안(SEC-039~041)**: `POST /api/v1/auth/login` → `userId`, `role`, `expiresAt`(토큰 없음), 백엔드가 HttpOnly·Secure·SameSite=Lax 세션 쿠키를 발급, 유휴 30분(정책 확정 필요), 상태 변경 요청 CSRF 검증(AUTH-004), 로그인 시 세션 회전, `GET /auth/me`. 02는 이 설계를 "설계 제안"이라 하고 JWT 구현은 유지된다고 적어 둔다. 결정은 팀 몫이다. 세션 방식으로 바뀌면 웹이 고칠 곳: ① `AUTH_PATHS` 경로, ② 로그인 응답에서 토큰 대신 백엔드의 `Set-Cookie`를 브라우저로 전달, ③ 백엔드 호출에 쿠키와 CSRF 토큰 전달(`Authorization` 헤더 제거), ④ 현재 사용자를 `/auth/me`로 조회(지금은 고정값), ⑤ 만료는 쿠키가 아니라 401 응답으로 판단. 오류 코드는 04의 표가 둘이다: 현재 구현은 AUTH-001 로그인 실패(401)·002 비활성(403)·005 만료(401), v2는 AUTH-002 로그인 실패(401)·003 비활성(403)·004 CSRF(403)·005 시도 제한(429). 웹은 v2 표 기준이고, 로그인 실패는 HTTP 상태로만 가려서 두 표 모두에서 같은 문구를 보인다(비활성과 실패를 구분해 알려 주지 않는 것도 04의 "계정 존재 여부 비노출"과 맞다). 세션 만료 코드는 JWT에서 AUTH-005(401), v2에서 COMMON-002(401)다. 이 대조로 `products/actions.ts`의 세션 만료 코드가 v2에서 "로그인 ID 중복"인 AUTH-001로 되어 있던 것을 COMMON-002로 고쳤다.

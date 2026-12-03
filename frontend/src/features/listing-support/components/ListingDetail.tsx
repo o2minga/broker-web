@@ -1,9 +1,10 @@
 import { formatKstDateTime, kstDateKey } from "@/shared/lib/datetime";
 import { formatUnits } from "@/shared/lib/money";
 import { shorten, tokenAddressOf } from "@/features/token-issuance/chain";
+import { issuanceOf } from "@/features/token-issuance/store";
 import { MINT_METHOD, NETWORK, TOKEN_STANDARD } from "@/features/token-issuance/types";
 import { marketInfoOf } from "../market";
-import { assetTypeOf, type ListingRow } from "../store";
+import { assetTypeOf, supportReferenceOf, versionOf, type ListingRow } from "../store";
 import { LISTING_STATUS_LABELS } from "../types";
 import { ListingDetailClient, type ListingView } from "./ListingDetailClient";
 
@@ -47,6 +48,7 @@ function buildView(row: ListingRow): ListingView {
       ["거래 종료일", listing.closedAt ? kstDateKey(listing.closedAt) : dash],
     ],
     tradeAction: {
+      activate: status === "NOT_TRADABLE" && issuanceOf(listing.applicationId)?.status === "CONFIRMED",
       restrict: status === "TRADABLE",
       resume: status === "RESTRICTED",
     },
@@ -61,6 +63,9 @@ function buildView(row: ListingRow): ListingView {
       ["토큰 컨트랙트 주소", `${shorten(tokenAddressOf(listing.productNo))} (시연용 값)`],
       ["종목 등록", formatKstDateTime(listing.registeredAt)],
     ],
+    version: versionOf(listing),
+    // 시연용 값은 개발 환경에서만 내려보낸다.
+    demoSupportReference: process.env.NODE_ENV !== "production" ? supportReferenceOf(listing.productNo) : undefined,
     history: listing.history,
     market: marketInfoOf(listing.code, application.offer.unitPriceWon),
   };

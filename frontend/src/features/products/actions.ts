@@ -193,7 +193,7 @@ export async function checkSubscriptionAction(
   if (!(await hasValidSession()))
     return {
       allowed: false,
-      code: "AUTH-001",
+      code: "COMMON-002",
       reason: SESSION_EXPIRED_MESSAGE,
     };
   if (!isOneOf(["INDIVIDUAL", "CORPORATE"] as const, input.investorType)) {

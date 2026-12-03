@@ -104,7 +104,7 @@ function toRow(listing: Listing): ClosureRow | null {
   if (!application || !issuance) return null;
   const closure = state().map.get(listing.code);
   const burned = burnedTotal(listing.code);
-  return {
+  const row: ClosureRow = {
     listing,
     application,
     closure,
@@ -112,6 +112,12 @@ function toRow(listing: Listing): ClosureRow | null {
     issued: issuance.units,
     effective: (BigInt(issuance.units) - burned).toString(),
   };
+  // 막힌 사유(blockers)가 모두 풀리면 서버가 소각 명세를 만들고 Owner 승인을 기다린다(API SEC-034·035).
+  if (closure?.status === "STANDBY" && readinessChecks(row).every((check) => check.ok)) {
+    prepareBurnManifest(row, closure);
+    row.stage = closure.status;
+  }
+  return row;
 }
 
 function includes(haystack: string, needle?: string) {
@@ -211,30 +217,37 @@ export function readinessChecks(row: ClosureRow): Check[] {
 
 // ── 처리 ───────────────────────────────────────────────────
 
+/** 막힌 사유에 맞는 오류 코드: 미확정 거래 REDEEM-001, 미완료 지급 REDEEM-002, 그 밖은 COMMON-007. */
+function blockerCodeOf(unmet: Check[]): string {
+  if (unmet.some((check) => check.id === "trades")) return "REDEEM-001";
+  if (unmet.some((check) => check.id === "payouts")) return "REDEEM-002";
+  return "COMMON-007";
+}
+
 function mustRow(code: string): ClosureRow {
   const row = getClosureRow(code);
-  if (!row) throw new ClosureRuleError("CLS-404", "종목을 찾을 수 없습니다.");
+  if (!row) throw new ClosureRuleError("COMMON-004", "종목을 찾을 수 없습니다.");
   return row;
 }
 
 function mustClosure(code: string): Closure {
   const closure = state().map.get(code);
-  if (!closure) throw new ClosureRuleError("CLS-422", "종료 대기에 들어간 종목이 아닙니다.");
+  if (!closure) throw new ClosureRuleError("COMMON-007", "종료 대기에 들어간 종목이 아닙니다.");
   return closure;
 }
 
 function assertStatus(closure: Closure, allowed: ClosureStatus[], action: string) {
   if (!allowed.includes(closure.status)) {
-    throw new ClosureRuleError("CLS-409", `현재 상태에서는 ${action}할 수 없습니다. 화면을 새로고침해 최신 상태를 확인해 주세요.`);
+    throw new ClosureRuleError("COMMON-005", `현재 상태에서는 ${action}할 수 없습니다. 화면을 새로고침해 최신 상태를 확인해 주세요.`);
   }
 }
 
 /** 종료 대기 진입: 종목 상태에 반영해 신규 주문을 막고, 미체결 주문을 취소해 예약을 푼다. 이미 체결된 건의 결제·권리이전은 계속 처리한다. */
 export function enterStandby(code: string, actor: string, nowIso: string) {
   const row = mustRow(code);
-  if (state().map.has(code)) throw new ClosureRuleError("CLS-409", "이미 종료 절차가 시작되었습니다.");
+  if (state().map.has(code)) throw new ClosureRuleError("COMMON-005", "이미 종료 절차가 시작되었습니다.");
   if (row.listing.status !== "TRADABLE") {
-    throw new ClosureRuleError("CLS-409", "거래 중인 종목만 종료 대기에 들어갈 수 있습니다.");
+    throw new ClosureRuleError("COMMON-005", "거래 중인 종목만 종료 대기에 들어갈 수 있습니다.");
   }
   restrictTrading(code, CLOSURE_REASON, actor, nowIso);
   const cancelled = cancelOpenOrdersForClosure(code, nowIso);
@@ -255,7 +268,7 @@ export function enterStandby(code: string, actor: string, nowIso: string) {
 export function burnManifestOf(code: string): Manifest {
   const row = mustRow(code);
   const issuance = issuanceOf(row.listing.applicationId);
-  if (!issuance) throw new ClosureRuleError("CLS-404", "발행 기록을 찾을 수 없습니다.");
+  if (!issuance) throw new ClosureRuleError("COMMON-004", "발행 기록을 찾을 수 없습니다.");
   const burn = state().map.get(code)?.burn;
   return buildManifest({
     kind: "REDEMPTION",
@@ -275,24 +288,23 @@ export function burnOwnerAddress(code: string): string {
   return ownerAddressOf(issuance?.productNo ?? code);
 }
 
-/** SEC-034: 소각 명세를 확정하고 Owner 승인을 기다린다. 소멸 전 확인 항목이 모두 통과해야 한다. */
-export function lockBurnManifest(code: string, actor: string, nowIso: string) {
-  const row = mustRow(code);
-  const closure = mustClosure(code);
-  if (closure.burn) throw new ClosureRuleError("CLS-409", "이미 권리 소멸을 실행했습니다.");
-  assertStatus(closure, ["STANDBY"], "소각 명세를 확정");
-  const unmet = readinessChecks(row).filter((check) => !check.ok);
-  if (unmet.length > 0) {
-    throw new ClosureRuleError("CLS-423", `권리 소멸을 보류합니다. ${unmet.map((check) => `${check.label}(${check.detail})`).join(" / ")}`);
-  }
-  const manifest = burnManifestOf(code);
-  closure.manifestHash = manifest.hash;
+/** API SEC-034·035: 서버가 하는 일: 막힌 사유가 없으면 소각 명세와 해시를 만들고 Owner 승인 대기로 넘어간다. 직원이 누르는 단계가 아니다. */
+function prepareBurnManifest(row: ClosureRow, closure: Closure) {
+  // 명세를 만들면서 행을 다시 읽으므로, 같은 준비가 되풀이되지 않게 상태를 먼저 바꾼다.
   closure.status = "WAITING_APPROVAL";
-  record(closure, actor, "소각 명세 확정", `${manifest.lines.length}개 주소 · ${formatUnits(manifest.total)} · 명세 ${shorten(manifest.hash)}`, nowIso);
+  const manifest = burnManifestOf(row.listing.code);
+  closure.manifestHash = manifest.hash;
+  record(
+    closure,
+    "시스템",
+    "소각 명세 생성",
+    `${manifest.lines.length}개 주소 · ${formatUnits(manifest.total)} · 명세 ${shorten(manifest.hash)} · Owner 승인 대기`,
+    new Date().toISOString(),
+  );
 }
 
 /**
- * SEC-036: Owner가 직접 서명해 보낸 승인 거래의 해시를 등록한다.
+ * API SEC-036: Owner가 직접 서명해 보낸 승인 거래의 해시를 등록한다.
  * 서버는 Owner 개인키를 갖지 않는다. 거래를 확인하면 Operator 계정이 권리 소멸(batchBurn)을 실행한다.
  */
 export function registerBurnApproval(code: string, txHash: string, actor: string, nowIso: string) {
@@ -334,12 +346,12 @@ export function demoBurnApprovalTxHash(code: string): string {
 function executeBurn(code: string, actor: string, nowIso: string) {
   const row = mustRow(code);
   const closure = mustClosure(code);
-  if (closure.burn) throw new ClosureRuleError("CLS-409", "이미 권리 소멸을 실행했습니다.");
+  if (closure.burn) throw new ClosureRuleError("COMMON-005", "이미 권리 소멸을 실행했습니다.");
   assertStatus(closure, ["WAITING_APPROVAL"], "권리를 소멸");
   if (!closure.ownerApproval) throw new ClosureRuleError("REDEEM-003", "Owner 승인이 확인되지 않아 권리를 소멸할 수 없습니다.");
   const unmet = readinessChecks(row).filter((check) => !check.ok);
   if (unmet.length > 0) {
-    throw new ClosureRuleError("CLS-423", `권리 소멸을 보류합니다. ${unmet.map((check) => `${check.label}(${check.detail})`).join(" / ")}`);
+    throw new ClosureRuleError(blockerCodeOf(unmet), `권리 소멸을 보류합니다. ${unmet.map((check) => `${check.label}(${check.detail})`).join(" / ")}`);
   }
   const entries = holdersOf(code)
     .filter((holder) => holder.units > BigInt(0))
@@ -368,7 +380,7 @@ export function reconcileClosure(code: string, actor: string, nowIso: string) {
   const closure = mustClosure(code);
   assertStatus(closure, ["PROCESSING", "MISMATCH"], "소멸 대사를 실행");
   const { burn } = closure;
-  if (!burn) throw new ClosureRuleError("CLS-422", "권리 소멸 기록이 없습니다.");
+  if (!burn) throw new ClosureRuleError("COMMON-007", "권리 소멸 기록이 없습니다.");
   const ledgerLeft = holdersOf(code).reduce((sum, holder) => sum + holder.units, BigInt(0));
   const entriesTotal = burn.entries.reduce((sum, entry) => sum + BigInt(entry.units), BigInt(0));
   const supplyAfter = BigInt(burn.supplyBefore) - BigInt(burn.units);

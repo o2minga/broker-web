@@ -8,10 +8,12 @@ import { shorten } from "@/features/token-issuance/chain";
 import { CheckList, StepTrack, type Step } from "@/features/trade-settlement/components/ui";
 import { formatKstDate, formatKstDateTime } from "@/shared/lib/datetime";
 import { formatUnits } from "@/shared/lib/money";
+import { failureMessageOf } from "@/shared/api/errors";
 import { ActionBar, type ActionItem } from "@/shared/ui/ActionBar";
+import { AsyncNotice, type AsyncNoticeData } from "@/shared/ui/AsyncNotice";
 import { PageHeader } from "@/shared/ui/PageHeader";
 import { StatusText, type StatusTone } from "@/shared/ui/StatusText";
-import { enterStandbyAction, lockBurnManifestAction, reconcileClosureAction } from "../actions";
+import { enterStandbyAction, reconcileClosureAction } from "../actions";
 import { ClosureApproval } from "./ClosureApproval";
 import {
   CLOSURE_STAGE_LABELS,
@@ -114,23 +116,7 @@ function actionsOf(row: ClosureRow): ActionItem[] {
       },
     ];
   }
-  if (row.stage === "STANDBY") {
-    const unmet = readinessChecks(row).filter((check) => !check.ok);
-    return [
-      {
-        key: "burn",
-        label: "소각 명세 확정",
-        enabled: unmet.length === 0,
-        hint: unmet.map((check) => `${check.label}: ${check.detail}`).join(" / "),
-        dialog: {
-          title: "소각 명세를 확정할까요?",
-          body: "소멸 전 확인을 마친 뒤 계좌별 소각 명세와 해시를 확정합니다. 이후 Owner가 이 해시를 직접 승인해야 권리가 소멸됩니다.",
-          confirm: "명세 확정",
-        },
-        run: lockBurnManifestAction.bind(null, code),
-      },
-    ];
-  }
+  // 종료 대기 중에는 직원이 누를 단계가 없다. 막힌 사유(소멸 전 확인)가 풀리면 서버가 소각 명세를 만들고 Owner 승인 대기로 넘어간다.
   // Owner 승인 대기 중에는 아래 'Owner 승인' 영역에서 승인 거래를 등록한다.
   if (row.stage === "PROCESSING" || row.stage === "MISMATCH") {
     return [
@@ -149,12 +135,41 @@ function actionsOf(row: ClosureRow): ActionItem[] {
   return [];
 }
 
+function closureNoticeOf(row: ClosureRow): AsyncNoticeData | undefined {
+  const { closure } = row;
+  const burn = closure?.burn;
+  const rows: Array<[string, string]> = [];
+  if (burn) {
+    rows.push(["작업 ID", burn.operationId], ["거래 해시", shorten(burn.txHash)], ["접수", formatKstDateTime(burn.requestedAt)]);
+  }
+  if (row.stage === "PROCESSING") {
+    return {
+      state: "processing",
+      title: "권리 소멸 작업을 처리 중입니다 (접수됨)",
+      body: "Owner 승인을 확인했고 Operator 계정이 소각(batchBurn) 거래를 보냈습니다. 블록 확정 뒤 '소멸 대사 실행'으로 온체인 총발행량과 계좌부 잔고가 0인지 확인해야 종료가 확정됩니다.",
+      rows,
+    };
+  }
+  if (row.stage === "MISMATCH") {
+    const failed = closure?.recon?.checks.filter((check) => !check.ok).map((check) => check.label) ?? [];
+    return {
+      state: "failed",
+      title: "소멸 대사가 일치하지 않습니다",
+      failureCode: "BC-008",
+      body: `${failureMessageOf("BC-008")} 불일치 항목: ${failed.join(", ") || "-"}. 종료는 확정되지 않았습니다. 원인을 해소한 뒤 '소멸 재대사'를 실행해 주세요.`,
+      rows,
+    };
+  }
+  return undefined;
+}
+
 function ClosureDetail({ row }: { row: ClosureRow }) {
   const { listing, application, closure } = row;
   const burn = closure?.burn;
   const checks = readinessChecks(row);
   const approvalState = closure?.ownerApproval ? "VERIFIED" : row.stage === "WAITING_APPROVAL" ? "WAITING" : "NOT_READY";
   // 확정 전에는 지금 보유 현황으로 미리 보여 주고, 확정 뒤에는 승인 대상 명세를 보여 준다.
+  const notice = closureNoticeOf(row);
   const manifest = row.stage === "ACTIVE" || row.stage === "CLOSED" ? null : burnManifestOf(listing.code);
 
   return (
@@ -169,6 +184,12 @@ function ClosureDetail({ row }: { row: ClosureRow }) {
         </div>
         <ActionBar items={actionsOf(row)} subject={listing.code} />
       </header>
+
+      {notice && (
+        <div className="mt-4">
+          <AsyncNotice notice={notice} />
+        </div>
+      )}
 
       <div className="mt-5 grid items-start gap-4 xl:grid-cols-3">
         <div className="flex flex-col gap-4">

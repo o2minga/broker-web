@@ -8,7 +8,9 @@ import { currentUser } from "../data";
 export function UserMenu() {
   const router = useRouter();
   const pathname = usePathname();
-  const [open, setOpen] = useState(false);
+  // 메뉴를 연 경로를 기억한다. 페이지가 바뀌면(로그인 직후 포함) 저장된 경로와 달라져 자동으로 닫힌 상태가 된다.
+  const [openedAt, setOpenedAt] = useState<string | null>(null);
+  const open = openedAt === pathname;
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   async function handleLogout() {
@@ -17,18 +19,13 @@ export function UserMenu() {
     router.refresh();
   }
 
-  // 페이지가 바뀌면(로그인 직후 포함) 메뉴는 항상 닫힌 상태로 시작한다.
-  useEffect(() => {
-    setOpen(false);
-  }, [pathname]);
-
   useEffect(() => {
     if (!open) return;
     const handlePointer = (event: PointerEvent) => {
-      if (!wrapperRef.current?.contains(event.target as Node)) setOpen(false);
+      if (!wrapperRef.current?.contains(event.target as Node)) setOpenedAt(null);
     };
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") setOpenedAt(null);
     };
     document.addEventListener("pointerdown", handlePointer);
     document.addEventListener("keydown", handleKey);
@@ -44,7 +41,7 @@ export function UserMenu() {
         type="button"
         aria-expanded={open}
         aria-haspopup="true"
-        onClick={() => setOpen((current) => !current)}
+        onClick={() => setOpenedAt(open ? null : pathname)}
         className="flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-body font-medium transition hover:bg-brand-soft"
       >
         <UserCircleIcon className="h-6 w-6" />
